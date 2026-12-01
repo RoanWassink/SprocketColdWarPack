@@ -14,7 +14,7 @@ Tactical AI gives AI-controlled tanks smarter, role-aware combat behavior in Spr
 - **Tactical combat behavior:** AI tanks seek hull-down positions or clear steep crests when gun depression is limited, angle heavy armour during reloads, flank aggressively with light or wheeled vehicles, keep up suppressive fire, and reposition when blocked.
 - **Alert flank awareness:** AI commanders turn their attention and turret toward exposed threats firing from the flank instead of staying tunnel-visioned on hidden targets.
 - **Forgiving ammo & autoloader handling:** AI tanks automatically adapt over-capacity ammo mixes and replace unavailable or date-locked shells so saved design quirks never leave AI unable to shoot.
-- **Game mode aware:** active in Custom Battles, Scenarios, and Expedition while leaving Sandbox target tanks stationary.
+- **Game mode aware:** active in Custom Battles and Scenarios.
 
 ## How to use it
 
