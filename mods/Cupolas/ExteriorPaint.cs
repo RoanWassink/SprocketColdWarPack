@@ -23,8 +23,8 @@ internal static class ExteriorPaint
     private static void EnsurePaintFactory()
     {
         if (paintFactory != null) return;
-        paintBase = Neutral("Cupola exterior base", Color.white, false);
-        paintArm = Neutral("Cupola exterior arm", new Color(1f, .5f, 0f, 1f), true);
+        paintBase = Neutral("Cupola exterior base", new Color(0.447f, 0.463f, 0.478f, 1f), false);
+        paintArm = Neutral("Cupola exterior arm", new Color(1f, 0.52f, 0.12f, 1f), true);
         paintNormal = Neutral("Cupola exterior normal", new Color(.5f, .5f, 1f, 1f), true);
         paintDpm = Neutral("Cupola exterior paint mask", new Color(0f, 0f, 1f, 1f), true);
         paintFactory = ScriptableObject.CreateInstance<VehicleMaterialConfiguration>();

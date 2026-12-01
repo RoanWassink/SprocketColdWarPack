@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 — 2026-12-01
+
+- Restored the full 6-part build (T-90A, Abrams, Leopard, Challenger, and T-80BVM commander cupolas + T-90A driver hatch) with all embedded meshes and icons.
+- Added in-game Mod Settings support (`Advanced = true` options) and a clean military-grey default unpainted finish.
+
 ## 0.1.0 — 2026-11-11 (prepared)
 
 - Added one T-90A style commander cupola using the approved base, separate static lid and icon.
