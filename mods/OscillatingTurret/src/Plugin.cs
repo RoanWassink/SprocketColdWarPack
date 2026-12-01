@@ -27,6 +27,7 @@ internal static class PluginInfo
 }
 
 [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
+[BepInDependency("sprocket.keybinds", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BasePlugin
 {
     internal static Plugin? Instance;
@@ -61,16 +62,20 @@ public sealed class Plugin : BasePlugin
             "Visual",
             "RingModelRollDegrees",
             90f,
-            "Roll of the visible ring model around the part's local forward axis. 0 leaves the model untouched.");
+            new ConfigDescription("Roll of the visible ring model around the part's local forward axis. 0 leaves the model untouched.", new AcceptableValueRange<float>(-180f, 180f)));
+
+        var compactPivotHousing = Config.Bind("Visual","CompactPivotHousing",true,
+            "Use an original horizontal enclosed pivot and actuator housing instead of the exposed elevation ring and visible basket. Native motor, axis, collision clearance, mass and cost remain. Restart to change.");
+        PivotHousingVisuals.Enabled = compactPivotHousing.Value;
+        compactPivotHousing.SettingChanged += (_, _) => PivotHousingVisuals.Enabled = compactPivotHousing.Value;
+        Diagnostics.Load(Config);
 
         if (!EnabledSetting.Value)
         {
+            ModSettingsBridge.Register(compactPivotHousing);
             Log.LogInfo("Oscillating Turret patches disabled by configuration.");
             return;
         }
-        PivotHousingVisuals.Enabled=Config.Bind("Visual","CompactPivotHousing",true,
-            "Use an original horizontal enclosed pivot and actuator housing instead of the exposed elevation ring and visible basket. Native motor, axis, collision clearance, mass and cost remain. Restart to change.").Value;
-        Diagnostics.Load(Config);
 
         _harmony = new Harmony(PluginInfo.Guid);
         var failures = new List<string>();
@@ -102,6 +107,7 @@ public sealed class Plugin : BasePlugin
             UnityEngine.Application.add_onBeforeRender(Il2CppInterop.Runtime.DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>((Action)HeavyTrunnionVisuals.Frame));
         }
         catch (Exception ex) { HeavyTrunnion.Uninstall(); Log.LogWarning("[Heavy trunnion] Heavy Trunnion Mount unavailable: " + ex.Message); }
+        ModSettingsBridge.Register(compactPivotHousing);
         try
         {
             _visualHarmony=new Harmony(PivotHousingVisuals.Owner);

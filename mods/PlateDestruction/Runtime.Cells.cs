@@ -1,8 +1,12 @@
 using System.Diagnostics;
 using System.Text;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Sprocket.ContinuousTracks;
 using Sprocket.Vehicles;
+using Sprocket.Vehicles.AttachedBehaviours;
+using Sprocket.Vehicles.Cannons;
 using Sprocket.Vehicles.PlateStructures;
+using Sprocket.Vehicles.Tracks;
 using UnityEngine;
 using Object=UnityEngine.Object;
 namespace PlateDestructionP0;
@@ -28,19 +32,33 @@ public sealed partial class Runtime
             if(BuilderPatches.SolidBlockVuids.ContainsKey((root,vuid)))isSolid=true;
             else
             {
-                string? mName=plate.Mesh?.ToMeshBlueprint(false)?.Name;
-                if(BlastBreachMath.IsSolidBlockName(mName))isSolid=true;
+                string? mName=null,desc=null;
+                try{mName=plate.Mesh?.ToMeshBlueprint(false)?.Name;}catch{}
+                try{desc=plate.Blueprint?.Description;}catch{}
+                if(BlastBreachMath.IsCompositeBlockName(mName,desc))isSolid=true;
             }
         }catch{}
         solidBlockCache[(root,vuid)]=isSolid;
         return isSolid;
     }
 
-    // ---- 1.0.0/1.0.1: localized ragged blast holes with true local thickness ([Solid block] full depth), EB breach thresholds, and inward breach damage ----
-    private void HandleHoleBlast(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,PlateCells? pcs,BlastEvent e,double damageScale=1.0,HashSet<long>? breachedVehicles=null)
+    // ---- 1.0.0/1.0.9: localized ragged blast holes with TNT scaling & through-breach propagation ----
+    private sealed class BlastWaveState
+    {
+        internal bool AnyBreached;
+        internal Vector3 BreachPosW,BreachInwardW;
+        internal double ResidualBreachMm,MaxBreachHoleR;
+        internal int BreachedCount;
+    }
+
+    private void HandleHoleBlast(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,PlateCells? pcs,BlastEvent e,double damageScale=1.0,HashSet<long>? breachedVehicles=null,Dictionary<long,BlastWaveState>? blastWaves=null)
     {
         long root=t.Root;
         var p=Plugin.Instance;
+        BlastWaveState? wave=null;
+        blastWaves?.TryGetValue(root,out wave);
+        if(wave!=null&&wave.BreachedCount>=12)return;
+
         bool direct=IsDirectSnap(e,root,vuid);
         Vector3 distPos=direct?e.SnapHitPos:e.Pos;
         PlateSide side=PlateSide.Whole;
@@ -58,7 +76,12 @@ public sealed partial class Runtime
         if(led.IsGone(root,vuid)||led.IsBroken(root,vuid,side)||(side!=PlateSide.Whole&&State.IsSideBroken(root,vuid,side)))return;
         double cal=BlastBreachMath.EffectiveCalibreMm(e.Calibre,e.EbHasData,e.EbCalibreMm);
         double reach=BlastMath.Reach(p.BlastRadiusPer100mm.Value,cal);
-        if(!direct&&d>reach)return;
+        double tntEq=BlastBreachMath.TntEquivalent(cal,e.EbHasData,e.EbPower,e.Kind);
+        bool isAphe=string.Equals(e.Kind,"aphe",StringComparison.OrdinalIgnoreCase);
+        double destrFactor=p.BlastDestructionFactor.Value;
+        double destrScale=BlastBreachMath.DestructionScale(destrFactor,tntEq);
+        double holeReach=reach*Math.Max(1.0,BlastBreachMath.BlastReachBoost(tntEq,destrFactor));
+        if(!direct&&d>holeReach)return;
 
         var set=EnsureDents(t,comp,vuid,plan);
         var tg=set?.Targets.FirstOrDefault(x=>!x.IsLow&&x.Filter!=null)??set?.Targets.FirstOrDefault(x=>x.Filter!=null);
@@ -80,6 +103,8 @@ public sealed partial class Runtime
 
         V3 center,normal;
         double actualDistM;
+        bool viaBreachPortal=false;
+        double portalDistM=0.0;
         if(direct)
         {
             var dirW=e.SnapDir.normalized;
@@ -97,17 +122,29 @@ public sealed partial class Runtime
         {
             if(!tg.Accel.ClosestBlast(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,sm.Normals,blastLocal,ok,out center,out var outN,out _,out double frontCos,0.005/sc))return;
             actualDistM=VM.Len(VM.Sub(center,blastLocal))*sc;
-            if(actualDistM>reach)return;
-            if(actualDistM>0.04&&frontCos<=0.0)return;
-            if(actualDistM>0.06)
+            if(actualDistM>holeReach)return;
+            var centerW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
+            bool blocked=(!isAphe&&actualDistM>0.04&&frontCos<=0.0)||(actualDistM>0.06&&IsBlastOccluded(t,vuid,e.Pos,centerW));
+            if(blocked)
             {
-                var centerW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
-                if(IsBlastOccluded(t,vuid,e.Pos,centerW))return;
+                if(wave==null||!wave.AnyBreached||wave.ResidualBreachMm<=2.0)return;
+                Vector3 portalW=wave.BreachPosW+wave.BreachInwardW*0.08f;
+                portalDistM=(centerW-wave.BreachPosW).magnitude;
+                if(portalDistM>holeReach)return;
+                if(!BreachDamageMath.IsBehindHole(new V3(wave.BreachPosW.x,wave.BreachPosW.y,wave.BreachPosW.z),new V3(wave.BreachInwardW.x,wave.BreachInwardW.y,wave.BreachInwardW.z),new V3(centerW.x,centerW.y,centerW.z),Math.Max(0.45,wave.MaxBreachHoleR*1.4)))return;
+                if(portalDistM>0.18&&IsBlastOccluded(t,vuid,portalW,centerW))return;
+                viaBreachPortal=true;
+                var pw=(centerW-portalW);
+                var pwL=pw.sqrMagnitude>1e-8f?tf.InverseTransformDirection(pw.normalized).normalized:Vector3.down;
+                normal=DentMath.Orient(outN,new V3(pwL.x,pwL.y,pwL.z));
             }
-            var pushW=BlastPushDir(e);
-            var fbL=pushW.sqrMagnitude>1e-8f?tf.InverseTransformDirection(pushW.normalized).normalized:Vector3.zero;
-            var away=DentMath.ResolveBlastAway(blastLocal,center,outN,new V3(fbL.x,fbL.y,fbL.z));
-            normal=DentMath.Orient(outN,away);
+            else
+            {
+                var pushW=BlastPushDir(e);
+                var fbL=pushW.sqrMagnitude>1e-8f?tf.InverseTransformDirection(pushW.normalized).normalized:Vector3.zero;
+                var away=DentMath.ResolveBlastAway(blastLocal,center,outN,new V3(fbL.x,fbL.y,fbL.z));
+                normal=DentMath.Orient(outN,away);
+            }
         }
 
         bool isSolid=IsSolidBlockPlate(root,plate,vuid);
@@ -136,20 +173,25 @@ public sealed partial class Runtime
             edgeOn=!direct&&DentMath.IsEdgeOnRim(probeSpanMm,fallbackTh);
         }
 
-        double contactBreachMm=BlastBreachMath.EffectiveBreachMm(e.Kind,cal,e.EbHasData,e.EbBreachMm,p.BreachMmAt100.Value);
-        double capMm=edgeOn?0.0:BlastBreachMath.BreachCapacityAtDistanceMm(contactBreachMm,cal,actualDistM);
+        double rawContactBreachMm=BlastBreachMath.EffectiveBreachMm(e.Kind,cal,e.EbHasData,e.EbBreachMm,p.BreachMmAt100.Value);
+        double breachThScale=BlastBreachMath.BreachThicknessScale(destrFactor,tntEq);
+        double scaledContactBreachMm=rawContactBreachMm*breachThScale;
+        double capMm=edgeOn?0.0:(viaBreachPortal
+            ?BlastBreachMath.BreachCapacityAtDistanceMm(wave!.ResidualBreachMm,cal,portalDistM,tntEq,destrFactor)
+            :BlastBreachMath.BreachCapacityAtDistanceMm(scaledContactBreachMm,cal,actualDistM,tntEq,destrFactor));
         var (gx,gy,gz)=BlastBreachMath.ZoneKey(center);
         var zKey=(root,vuid,side,gx,gy,gz);
         holeZoneDmg.TryGetValue(zKey,out double prevCap);
-        bool canAccum=!edgeOn&&BlastBreachMath.CanAccumulateBreach(localThMm,contactBreachMm)&&capMm>=localThMm*0.25;
+        bool canAccum=!edgeOn&&!viaBreachPortal&&BlastBreachMath.CanAccumulateBreach(localThMm,scaledContactBreachMm)&&capMm>=localThMm*0.25;
         double totalCapMm=canAccum?prevCap+capMm:capMm;
 
         if(!p.BreakEnabled.Value||totalCapMm<localThMm)
         {
+            if(viaBreachPortal)return;
             if(canAccum)holeZoneDmg[zKey]=totalCapMm;
             if(p.LogDamage.Value&&(capMm>=1.0||direct))
                 Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm d={actualDistM:0.00}m localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm (dent only{(edgeOn?", edge-on":"")})");
-            if((direct||actualDistM<=0.35)&&contactBreachMm>0)
+            if((direct||actualDistM<=0.35)&&scaledContactBreachMm>0)
                 BallisticsEffectProbe.ReportPlate(e.EbSeq,vuid,localThMm,totalCapMm,false,0.0,isSolid,direct);
             double rawDmg=BlastMath.Damage(p.BlastBase.Value*damageScale,cal,actualDistM,p.BlastRadiusPer100mm.Value,p.MinCalibreMm.Value);
             if(rawDmg>0)
@@ -166,12 +208,59 @@ public sealed partial class Runtime
         }
 
         holeZoneDmg.Remove(zKey);
-        double rHole=BlastBreachMath.BreachHoleRadiusM(totalCapMm,localThMm,cal,p.BlastHoleMaxRadiusM.Value);
+        double rHole=BlastBreachMath.BreachHoleRadiusM(totalCapMm,localThMm,cal,p.BlastHoleMaxRadiusM.Value,tntEq,destrFactor);
         double ratio=totalCapMm/Math.Max(localThMm,1.0);
         if(p.LogDamage.Value)
-            Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm d={actualDistM:0.00}m localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm -> PUNCH HOLE R={rHole:0.00}m");
+            Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm{(viaBreachPortal?$" (via portal d={portalDistM:0.00}m)":$" d={actualDistM:0.00}m")} localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm -> PUNCH HOLE R={rHole:0.00}m (tnt={tntEq:0.0}x factor={destrScale:0.00}x)");
         BallisticsEffectProbe.ReportPlate(e.EbSeq,vuid,localThMm,totalCapMm,true,rHole,isSolid,direct);
-        ExecuteHolePunch(t,comp,vuid,plate,plan,set,tg,side,e,center,normal,rHole,ratio,cal,totalCapMm,localThMm,breachedVehicles);
+        if(ExecuteHolePunch(t,comp,vuid,plate,plan,set,tg,side,e,center,normal,rHole,ratio,cal,totalCapMm,localThMm,breachedVehicles,out var punchedW,out var punchedInW)
+            &&blastWaves!=null)
+        {
+            double residual=BlastBreachMath.ResidualBreachMm(totalCapMm,localThMm);
+            if(wave==null){wave=new BlastWaveState();blastWaves[root]=wave;}
+            bool firstOrStronger=!wave.AnyBreached||residual>wave.ResidualBreachMm;
+            wave.AnyBreached=true;
+            wave.BreachedCount++;
+            wave.ResidualBreachMm=Math.Max(wave.ResidualBreachMm,residual);
+            wave.MaxBreachHoleR=Math.Max(wave.MaxBreachHoleR,rHole);
+            if(firstOrStronger){wave.BreachPosW=punchedW;wave.BreachInwardW=punchedInW;}
+        }
+    }
+
+    private readonly List<(GameObject RootGo,Vector3 WorldPos,float RadiusSq,int UntilFrame)> holeDecalSweeps=new();
+
+    private int HideImpactMarksNear(GameObject? searchRoot,Vector3 worldPos,double radiusM)
+    {
+        if(searchRoot==null||searchRoot.WasCollected)return 0;
+        int n=0;
+        try
+        {
+            float cutSq=(float)(radiusM*radiusM);
+            foreach(var tr in searchRoot.GetComponentsInChildren<Transform>(true))
+            {
+                if(tr==null||tr.gameObject==searchRoot||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
+                if((tr.position-worldPos).sqrMagnitude<=cutSq){tr.gameObject.SetActive(false);hiddenDecals.Add(tr.gameObject);n++;}
+            }
+        }catch{}
+        return n;
+    }
+
+    private void QueueHoleDecalSweep(GameObject? searchRoot,Vector3 worldPos,double radiusM)
+    {
+        if(searchRoot==null||searchRoot.WasCollected)return;
+        if(holeDecalSweeps.Count>=64)holeDecalSweeps.RemoveAt(0);
+        holeDecalSweeps.Add((searchRoot,worldPos,(float)(radiusM*radiusM),Time.frameCount+24));
+    }
+
+    private void SweepHoleDecals()
+    {
+        if(holeDecalSweeps.Count==0||Time.frameCount%2!=0)return;
+        for(int i=holeDecalSweeps.Count-1;i>=0;i--)
+        {
+            var s=holeDecalSweeps[i];
+            if(Time.frameCount>s.UntilFrame||s.RootGo==null||s.RootGo.WasCollected){holeDecalSweeps.RemoveAt(i);continue;}
+            HideImpactMarksNear(s.RootGo,s.WorldPos,Math.Sqrt(s.RadiusSq));
+        }
     }
 
     private void HideHoleDecals(VehicleComponent comp,PlateStructure plate,V3 centerStruct,double rHoleM)
@@ -213,8 +302,9 @@ public sealed partial class Runtime
         foreach(int av in attJob.HiddenAttachedVuids)RemovePartArmourInPlace(t,root,av);
     }
 
-    private void ExecuteHolePunch(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,DentSet set,DentTarget tg,PlateSide side,BlastEvent e,V3 center,V3 normal,double rHole,double ratio,double cal,double breachCapMm,double localThMm,HashSet<long>? breachedVehicles)
+    private bool ExecuteHolePunch(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,DentSet set,DentTarget tg,PlateSide side,BlastEvent e,V3 center,V3 normal,double rHole,double ratio,double cal,double breachCapMm,double localThMm,HashSet<long>? breachedVehicles,out Vector3 hitW,out Vector3 inwardW)
     {
+        hitW=e.Pos;inwardW=Vector3.down;
         var sw=Stopwatch.StartNew();
         var p=Plugin.Instance;
         long root=t.Root;
@@ -224,8 +314,9 @@ public sealed partial class Runtime
         var posL=tf.InverseTransformPoint(e.Pos);
         var blastLocal=new V3(posL.x,posL.y,posL.z);
 
+        double edgeScale=Math.Max(1.0,rHole/0.40);
         double rHoleLocal=rHole/sc;
-        double curlWidthLocal=p.TearCurlWidthM.Value/sc;
+        double curlWidthLocal=Math.Clamp(p.TearCurlWidthM.Value*Math.Sqrt(edgeScale),p.TearCurlWidthM.Value,0.45)/sc;
         double curlDepthLocal=p.TearCurlDepthMm.Value/1000.0/sc;
         int holeId=HoleMath.HoleIdBase+(++holeSeq);
         uint seed=unchecked((uint)vuid*7919u+(uint)holeSeq*2654435761u);
@@ -234,9 +325,10 @@ public sealed partial class Runtime
         if(p.SubdivEnabled.Value)
         {
             double rSub=rHoleLocal+curlWidthLocal*0.75;
-            double core=Math.Max(0.036/sc,p.SubdivCoreEdgeM.Value/sc);
+            double core=Math.Max(0.036*edgeScale,p.SubdivCoreEdgeM.Value*edgeScale)/sc;
+            double outer=(p.SubdivTargetEdgeM.Value*edgeScale)/sc;
             Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
-            int added=LocalSubdiv.RefineGraded(sm,center,rSub,normal,DentMath.NormalReach(rSub),p.SubdivTargetEdgeM.Value/sc,core,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,side,isBrk);
+            int added=LocalSubdiv.RefineGraded(sm,center,rSub,normal,DentMath.NormalReach(rSub),outer,core,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,side,isBrk);
             if(added>0){topoChanged=true;tg.Accel.Invalidate();}
         }
 
@@ -247,7 +339,7 @@ public sealed partial class Runtime
             double dMm=DentMath.BlastDepthMm(q,p.BlastMaxDepthMm.Value);
             double r=DentMath.BlastRadiusM(BlastMath.Radius(p.BlastRadiusPer100mm.Value,cal),p.BlastRadiusFactor.Value);
             EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=direct,Pos=direct?e.SnapHitPos:e.Pos,Dir=BlastPushDir(e),DepthMm=dMm,RadiusM=r,Q=q,ThicknessMm=localThMm});
-            return;
+            return false;
         }
 
         if(p.DebrisEnabled.Value)
@@ -292,29 +384,41 @@ public sealed partial class Runtime
         }
         SyncShadowProxy(set);
 
-        var hitW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
+        hitW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
         var hitStruct=plate.WorldToStructureSpace(hitW);
         var centerStruct=new V3(hitStruct.x,hitStruct.y,hitStruct.z);
         HideHoleDecals(comp,plate,centerStruct,rHole);
         HideAttachedNearHole(t,comp,vuid,plan,side,hitW,rHole,e,ratio);
-        var inwardW=tf.TransformDirection(new Vector3(normal.X,normal.Y,normal.Z)).normalized;
+        inwardW=tf.TransformDirection(new Vector3(normal.X,normal.Y,normal.Z)).normalized;
         var nrmW=-inwardW;
         if(p.EnableEffects.Value)
             PlayExplosion(new Hit{T=t,Comp=comp,Vuid=vuid,Pos=hitW,Normal=nrmW,Dir=inwardW,CalibreMm=(int)Math.Round(cal)});
         ScheduleArmourHoleUpdate(t,root,vuid,plate,side,centerStruct,rHole);
+        Vector3 holePosW=hitW;
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
+        Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
+        Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
+        if(p.DentEnabled.Value&&remTris>0)
+        {
+            double tntEqH=BlastBreachMath.TntEquivalent(cal,e.EbHasData,e.EbPower,e.Kind);
+            double buckleR=BlastShockwaveMath.ShockwaveBuckleRadiusM(rHole,tntEqH);
+            double buckleDepth=Math.Clamp((localThMm<=25.0?95.0:95.0*Math.Pow(25.0/localThMm,0.55))*Math.Clamp(Math.Pow(Math.Max(1.0,ratio),0.25),1.0,1.5),16.0,125.0);
+            EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=true,IsSolidBlock=IsSolidBlockPlate(root,plate,vuid),Pos=holePosW,Dir=inwardW,DepthMm=buckleDepth,RadiusM=buckleR,Q=Math.Clamp(ratio*0.5,0.45,1.0),ThicknessMm=localThMm});
+        }
         ApplyBreachInternalDamage(t,vuid,hitW,inwardW,rHole,cal,breachCapMm,localThMm,e,breachedVehicles);
 
         sw.Stop();
         Plugin.Info($"[HOLE] vuid={vuid} side={SideName(side)} R={rHole:0.00}m localTh={localThMm:0.0}mm punched={punched} tris remaining={remTris}/{totTris} curled={movedVerts.Count}{(topoChanged?" subdiv":"")} ms={sw.Elapsed.TotalMilliseconds:0.0}");
 
-        // Only collapse small plates wholesale when >80% of triangles are gone; never vanish a large turret/hull.
-        if(totTris>0&&totTris<180&&remTris<totTris*0.20)
+        // Collapse shattered thin/small plates when >78% of triangles are gone; never vanish a thick main hull/turret.
+        if(totTris>0&&remTris<totTris*0.22&&(totTris<180||localThMm<=25.0||remTris<60))
         {
             var h=new Hit{T=t,Comp=comp,Vuid=vuid,Pos=hitW,Normal=nrmW,Dir=inwardW,CalibreMm=(int)Math.Round(cal)};
             if(side==PlateSide.Whole)led.ForceBreak(root,vuid,PlateSide.Whole);
             else led.ForceBreak(root,vuid,side);
             QueueBreak(t,comp,vuid,side,plan,1,h,e.Pos,ratio);
         }
+        return true;
     }
 
     // ---- adoption: cell plan of one destructible plate -----------------------------------------------------------
@@ -492,6 +596,9 @@ public sealed partial class Runtime
             }
         },BreakPipeline.CellOrder);
         foreach(var f in failed)Plugin.Warn($"[BREAK] cell step {f.Step} failed: {f.Error}");
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
+        Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
+        Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
         Safe("debris",()=>SpawnDebris(j));
     }
 
@@ -697,6 +804,11 @@ public sealed partial class Runtime
         {
             if(r==null||plateOwn.Contains(r.Pointer)||otherSide.Contains(r.Pointer))continue;
             if(r.gameObject.name.Contains("PlateStructure"))continue;
+            try
+            {
+                if(r.GetComponentInParent<TrackAssembly>()!=null||r.GetComponentInParent<TrackBeltBehaviour>()!=null||r.GetComponentInParent<WheelArray>()!=null)continue;
+                if(r.GetComponentInParent<Cannon>()!=null||r.GetComponentInParent<Mantlet>()!=null||r.GetComponentInParent<CannonBarrelSegment>()!=null)continue;
+            }catch{}
             var f=r.GetComponent<MeshFilter>();var mesh=f==null?null:f.sharedMesh;
             if(f==null||mesh==null||!mesh.isReadable||mesh.vertexCount==0)continue;
             if(mesh.name.StartsWith("PlateStructure")||(mesh.name.StartsWith("PD_")&&!mesh.name.StartsWith("PD_era_")))continue;
@@ -709,40 +821,71 @@ public sealed partial class Runtime
     // Path (b): batched across all parts in the same BreakJob; SetTriangles + RecalculateBounds run once per modified MergedCopy at the end of HideAttached.
     private int HideMerged(Att a,BreakJob j,long root,HashSet<IntPtr> plateOwn,HashSet<IntPtr> otherSide,out string note)
     {
-        note="";
         if(!PartBox(a.Comp,out var tr,out var lb,out string how)){note="no part bounds ("+how+")";return 0;}
-        var centreW=tr.TransformPoint(lb.center);
+        return HideMergedBox(tr,lb,a.Vuid,j,root,plateOwn,otherSide,how,out note);
+    }
+    private int HideMergedBox(Transform tr,Bounds lb,int vuid,BreakJob j,long root,HashSet<IntPtr> plateOwn,HashSet<IntPtr> otherSide,string how,out string note)
+    {
+        note="";
+        var c0=lb.center;var ex=lb.extents;
+        Bounds worldBox=new(tr.TransformPoint(c0),Vector3.zero);
+        for(int sx=-1;sx<=1;sx+=2)
+            for(int sy=-1;sy<=1;sy+=2)
+                for(int sz=-1;sz<=1;sz+=2)
+                    worldBox.Encapsulate(tr.TransformPoint(new Vector3(c0.x+sx*ex.x,c0.y+sy*ex.y,c0.z+sz*ex.z)));
+        worldBox.Expand(0.14f);
         var toWorldLess=SideOps.ToMat4(tr.worldToLocalMatrix);
         var bmin=new V3(lb.min.x,lb.min.y,lb.min.z);var bmax=new V3(lb.max.x,lb.max.y,lb.max.z);
         int total=0,seen=0;var sb=new StringBuilder();
         var candidates=BuildMergedCandidates(j,plateOwn,otherSide);
         foreach(var cand in candidates)
         {
-            if(!cand.WorldBounds.Contains(centreW))continue;
+            if(!cand.WorldBounds.Intersects(worldBox))continue;
             seen++;
             var r=cand.R;var f=cand.F;var mesh=cand.M;
             var l2w=cand.L2W;
             Func<V3,V3> toBox=pt=>toWorldLess.Point(l2w.Point(pt));
-            var copy=CopyOf(root,a.Vuid,f,mesh);if(copy==null)continue;
-            var verts=copy.Verts??=(SideOps.ToV3(copy.Work.vertices));
-            int removed=0;var take=new List<int[]>(copy.Subs.Length);
-            for(int s=0;s<copy.Subs.Length;s++)
+            merged.TryGetValue(f.Pointer.ToInt64(),out var existing);
+            if(existing!=null&&(existing.F==null||existing.Work==null))existing=null;
+            var activeMesh=existing?.Work??mesh;
+            var verts=existing?.Verts??SideOps.ToV3(activeMesh.vertices);
+            int subCount=existing!=null?existing.Subs.Length:Math.Max(1,activeMesh.subMeshCount);
+            var hitSubs=new List<int>[subCount];
+            var curSubs=existing!=null?existing.Subs:new int[subCount][];
+            int hitTotal=0;
+            for(int s=0;s<subCount;s++)
             {
-                var sub=copy.Subs[s];
-                var inside=BoxCull.Inside(verts,sub,toBox,bmin,bmax,0.005f);
-                if(inside.Count==0){take.Add(Array.Empty<int>());continue;}
-                var drop=new HashSet<int>(inside);
-                var kept=new List<int>(sub.Length);var gone=new List<int>(inside.Count*3);
-                for(int i=0;i<sub.Length/3;i++){var dst=drop.Contains(i)?gone:kept;dst.Add(sub[i*3]);dst.Add(sub[i*3+1]);dst.Add(sub[i*3+2]);}
-                removed+=gone.Count/3;
-                copy.Subs[s]=kept.ToArray();take.Add(gone.ToArray());
+                var sub=existing!=null?curSubs[s]:(curSubs[s]=SubTris(activeMesh,s));
+                var inside=BoxCull.Inside(verts,sub,toBox,bmin,bmax,0.025f);
+                hitSubs[s]=inside;
+                hitTotal+=inside.Count;
             }
-            if(removed>0)
+            int removed=0;
+            if(hitTotal>0)
             {
-                j.DirtyMerged.Add(copy);
-                var piece=MeshOps.Compact(copy.Work,take,"PD_era_piece");
-                if(piece!=null)j.Extra.Add(new PartPack{Mesh=piece,Mats=r.sharedMaterials,Pos=r.transform.position,Rot=r.transform.rotation,Scale=r.transform.lossyScale,Owned=true,Layer=r.gameObject.layer});
-                total+=removed;
+                var copy=existing??CopyOf(root,vuid,f,mesh);
+                if(copy!=null)
+                {
+                    var take=new List<int[]>(copy.Subs.Length);
+                    for(int s=0;s<copy.Subs.Length;s++)
+                    {
+                        var sub=copy.Subs[s];
+                        var inside=s<hitSubs.Length?hitSubs[s]:null;
+                        if(inside==null||inside.Count==0){take.Add(Array.Empty<int>());continue;}
+                        var drop=new HashSet<int>(inside);
+                        var kept=new List<int>(sub.Length);var gone=new List<int>(inside.Count*3);
+                        for(int i=0;i<sub.Length/3;i++){var dst=drop.Contains(i)?gone:kept;dst.Add(sub[i*3]);dst.Add(sub[i*3+1]);dst.Add(sub[i*3+2]);}
+                        removed+=gone.Count/3;
+                        copy.Subs[s]=kept.ToArray();take.Add(gone.ToArray());
+                    }
+                    if(removed>0)
+                    {
+                        j.DirtyMerged.Add(copy);
+                        var piece=MeshOps.Compact(copy.Work,take,"PD_era_piece");
+                        if(piece!=null)j.Extra.Add(new PartPack{Mesh=piece,Mats=r.sharedMaterials,Pos=r.transform.position,Rot=r.transform.rotation,Scale=r.transform.lossyScale,Owned=true,Layer=r.gameObject.layer});
+                        total+=removed;
+                    }
+                }
             }
             if(Plugin.Instance.DetailedLogging.Value)
                 sb.Append($" '{r.gameObject.name}'(mesh '{mesh.name}', {mesh.vertexCount} v, removed {removed} tris)");

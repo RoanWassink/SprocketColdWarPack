@@ -784,6 +784,7 @@ internal static class ReliktPrototype
         if(thread!=mainThreadId)return;
         TickDeferred();
         EraSpentRender.Tick();
+        EraSurface.TickPending();
     }
 
     // 0.22.51: the intact generation only (identical to the former key without a ":cut:" suffix).

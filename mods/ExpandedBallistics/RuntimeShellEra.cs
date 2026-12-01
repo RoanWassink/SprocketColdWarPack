@@ -191,7 +191,7 @@ internal static class RuntimeShellEra
     internal static Il2CppSystem.Collections.Generic.List<string> Labels(IReadOnlyList<ShellProfile> profiles)
     {
         var labels=new Il2CppSystem.Collections.Generic.List<string>();labels.Add("Vanilla ammunition");
-        foreach(var p in profiles)labels.Add(p.Label);return labels;
+        foreach(var p in profiles)labels.Add(p.Archived?p.Label+" (archived)":p.Label);return labels;
     }
     internal static IVehicleGateway? PreviewOwner(ArmourOverlay? overlay,bool requireActive=false)
     {

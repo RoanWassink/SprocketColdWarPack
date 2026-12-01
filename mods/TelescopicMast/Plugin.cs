@@ -17,13 +17,13 @@ using SprocketUiKit;
 
 namespace SprocketTelescopicMast;
 
-[BepInPlugin(ModGuid, "Sprocket Telescopic Mast", "0.9.9")]
+[BepInPlugin(ModGuid, "Sprocket Telescopic Mast", "0.9.10")]
 [BepInDependency(Keybinds.PluginGuid, ">=0.1.3 <0.2.0")]
 [BepInDependency(UiKit.PluginGuid, ">=0.1.12 <0.2.0")]
 public sealed class Plugin : BasePlugin
 {
     internal const string ModGuid = "sprocket.telescopicmast";
-    internal const string Version = "0.9.9";
+    internal const string Version = "0.9.10";
     internal const string RaiseActionId = "raise", LowerActionId = "lower";
     internal static Plugin Instance = null!;
     internal static ModKeybind RaiseBinding = null!, LowerBinding = null!;
@@ -53,6 +53,7 @@ public sealed class Plugin : BasePlugin
         RegisterBindings();
         Stroke = Config.Bind("Mechanism", "StrokeMetres", 1f, new ConfigDescription("Maximum extension at height scale 1; actual extension follows the mast height scale.", new AcceptableValueRange<float>(.05f, 1f)));
         Speed = Config.Bind("Mechanism", "SpeedMetresPerSecond", .2f, new ConfigDescription("Speed at height scale 1; scaled masts retain the same full-stroke time.", new AcceptableValueRange<float>(.01f, 1f)));
+        ModSettingsBridge.Register(Enabled, Stroke, Speed, DetailedLogging);
         bool passive = Config.Bind("Diagnostics", "PassiveAtStartup", false,
             "Diagnostic baseline. Restart required: do not install gameplay hooks or mast driver; native part assets remain loaded.").Value;
         if (!passive)

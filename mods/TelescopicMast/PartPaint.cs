@@ -37,8 +37,8 @@ internal static class PartPaint
         config.flags = VehicleMaterialFlags.None; config.slot = VehicleMaterialSlot.Exterior;
         // Cloning a source forces CustomShader and bypasses native paint.
         config.materialSource = null;
-        config.baseColourMap = Neutral("Mast/hinge base", Color.white, false);
-        config.armMap = Neutral("Mast/hinge surface", new Color(1, .5f, 0, 1), true);
+        config.baseColourMap = Neutral("Mast/hinge base", new Color(0.447f, 0.463f, 0.478f, 1f), false);
+        config.armMap = Neutral("Mast/hinge surface", new Color(1f, 0.52f, 0.12f, 1f), true);
         config.normalMap = Neutral("Mast/hinge normal", new Color(.5f, .5f, 1, 1), true);
         config.dpmMap = Neutral("Mast/hinge paint mask", new Color(0, 0, 1, 1), true);
         return factory = config;

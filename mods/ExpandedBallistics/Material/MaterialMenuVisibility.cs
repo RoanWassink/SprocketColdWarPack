@@ -27,10 +27,12 @@ internal static class MaterialMenuVisibility
     internal static readonly HashSet<string> ComposerOnlyMaterials=new(StringComparer.Ordinal)
     {"ceramicArray","cwepGlassTextolite","elastomerNERA"};
     internal static bool ComposerOnly(string id)=>SprocketExpandedBallistics.CompositePlate.IsCassette(id)||RetiredPresets.Contains(id)||ComposerOnlyMaterials.Contains(id);
-    internal static string CurrentPrompt(string id,string label)=>ComposerOnly(id)
-        ?label+" — Assigned by the Cassette Composer":"Choose a player material";
-    internal static bool Visible(string id,bool usedByPlaceablePart,bool compositePlate=false)=>
-        !ComposerOnly(id)&&(FaceMaterials.Contains(id)||!usedByPlaceablePart);
+    internal static string CurrentPrompt(string id,string label,bool archived=false)=>ComposerOnly(id)
+        ?label+" — Assigned by the Cassette Composer"
+        :archived?label+" — Archived"
+        :"Choose a player material";
+    internal static bool Visible(string id,bool usedByPlaceablePart,bool compositePlate=false,bool archived=false)=>
+        !archived&&!ComposerOnly(id)&&(FaceMaterials.Contains(id)||!usedByPlaceablePart);
     // 0.22.18: the face menu is split in two groups behind a toggle.
     internal enum MenuGroup{Basic,Composites}
     internal static MenuGroup GroupOf(string id)=>SprocketExpandedBallistics.CompositePlate.IsCassette(id)?MenuGroup.Composites:MenuGroup.Basic;

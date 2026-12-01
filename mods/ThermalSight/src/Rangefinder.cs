@@ -17,6 +17,9 @@ internal static class Rangefinder
     private static ModKeybind? measure;
     private static ConfigEntry<bool> enabled = null!;
     private static ConfigEntry<float> maximum = null!, minimum = null!, cooldown = null!, duration = null!;
+    internal static ConfigEntry<bool>? EnabledEntry => enabled;
+    internal static ConfigEntry<float>? MaximumEntry => maximum;
+    internal static ConfigEntry<float>? CooldownEntry => cooldown;
     private static PlayerController? player;
     private static GameTime? time;
     private static int frame = -10;

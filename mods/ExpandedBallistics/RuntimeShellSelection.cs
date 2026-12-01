@@ -77,7 +77,7 @@ internal static class RuntimeShellSelection
         ReleaseProfiles.Upgrade(path);
         profiles = ShellProfiles.Parse(File.ReadAllText(path));
         RuntimeShellEra.InvalidateContexts();
-        if (!profiles.Any(p => p.Id == "aphe")) Plugin.ModLog.LogWarning("[Shell Profiles] APHE missing: configuration has reached the 32-profile limit. Remove one profile and restart to allow automatic repair.");
+        if (!profiles.Any(p => p.Id == "aphe")) Plugin.ModLog.LogWarning($"[Shell Profiles] APHE missing: configuration has reached the {ShellProfiles.MaximumProfiles}-profile limit. Remove one profile and restart to allow automatic repair.");
         Labels.Clear();
         Labels.Add("Vanilla ammunition");
         foreach (var profile in profiles) Labels.Add(profile.Label);
@@ -145,7 +145,7 @@ internal static class RuntimeShellSelection
             var selectedId=Selections.TryGetValue(cannon.Blueprint.Pointer,out var saved)?saved.ProfileId:null;
             if(AtgmInitialAssemblyRules.NeedsLauncherDefault(true,selectedId))
             {
-                stored=profiles.Where(p=>AtgmLauncherModel.Allows(p)&&RuntimeShellEra.Allowed(p,cannon.Vehicle)).OrderBy(p=>p.Atgm!.GuidanceMode=="sight"?0:1).FirstOrDefault();
+                stored=profiles.Where(p=>!p.Archived&&AtgmLauncherModel.Allows(p)&&RuntimeShellEra.Allowed(p,cannon.Vehicle)).OrderBy(p=>p.Atgm!.GuidanceMode=="sight"?0:1).FirstOrDefault();
                 if(stored!=null&&!OrdinarySharesBlueprint(cannon))
                 {
                     // Existing native blueprint selection/save mechanism; once only.

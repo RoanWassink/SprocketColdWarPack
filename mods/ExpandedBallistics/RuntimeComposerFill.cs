@@ -460,12 +460,14 @@ internal static class RuntimeLayerFaces
             var json=PlateMeshAccess.Read(plate,"solid overlay",SnapshotUse.Fresh)!=null?plate.Mesh.ToJson(true):null;
             var report=new SolidBlockOverlay.Report();
             NVector? forward=null;try{forward=Forward(plate);}catch(Exception){} // no front direction: the one colour of 0.22.83
+            try{report.VehicleCentre=Centre(plate);}catch(Exception){}
             var result=SolidBlockOverlay.ApplyBands(data,json,model?.Preset,forward,report);
-            var state=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{report.Hidden}|{report.Bands}|{report.BandRefusal}");
+            var state=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{report.Hidden}|{report.Bands}|{report.BandRefusal}|{report.BandWedgePieces}");
             if(solidOverlayLogged.Count<32&&(!solidOverlayLogged.TryGetValue(plate.Pointer,out var logged)||logged!=state))
             {
                 solidOverlayLogged[plate.Pointer]=state;
-                var look=report.Bands?string.Create(System.Globalization.CultureInfo.InvariantCulture,$"the recipe as bands from front to back ({report.BandPoints} points, {report.BandNeighbour} from the nearest point, {report.BandPieces} piece(s), {report.BandMs:0.#} ms)")
+                var wedge=report.BandWedgePieces>0?string.Create(System.Globalization.CultureInfo.InvariantCulture,$", {report.BandWedgePieces} wedge"):"";
+                var look=report.Bands?string.Create(System.Globalization.CultureInfo.InvariantCulture,$"the recipe as bands from front to back ({report.BandPoints} points, {report.BandNeighbour} from the nearest point, {report.BandPieces} piece(s){wedge}, {report.BandMs:0.#} ms)")
                     :string.Create(System.Globalization.CultureInfo.InvariantCulture,$"in the colour of {report.Material} (depth {report.Depth:0.###}; no bands: {report.BandRefusal})");
                 Plugin.ModLog.LogInfo(string.Create(System.Globalization.CultureInfo.InvariantCulture,$"[Solid block] overlay: plate #{plate.VUID.Value}: {report.Triangles} triangles {look}, {report.Hidden} off the drawn surface not drawn ({report.Inside} inside the shape, {report.Outside} outside){(report.Closed?".":"; every triangle drawn: "+report.Refusal)}"));
             }

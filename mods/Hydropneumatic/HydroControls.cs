@@ -9,7 +9,7 @@ internal static class HydroControls
     private sealed record Binding(ModKeybind Handle, ConfigEntry<Key> Legacy);
     private static readonly List<Binding> bindings = new();
     private static readonly HashSet<string> migrated = new();
-    internal static ModKeybind Raise = null!, Lower = null!, Forward = null!, Backward = null!, Neutral = null!;
+    internal static ModKeybind Raise = null!, Lower = null!, Forward = null!, Backward = null!, RollLeft = null!, RollRight = null!, Neutral = null!;
 
     internal static void Configure(ConfigFile config)
     {
@@ -26,6 +26,8 @@ internal static class HydroControls
         Lower = Register("lower", "HPS / Lower", "FrontDown", Key.DownArrow, "<Keyboard>/downArrow");
         Forward = Register("tilt-forward", "HPS / Tilt forward", "RearUp", Key.PageUp, "<Keyboard>/pageUp");
         Backward = Register("tilt-backward", "HPS / Tilt back", "RearDown", Key.PageDown, "<Keyboard>/pageDown");
+        RollLeft = Keybinds.RegisterButton(Plugin.Guid, "Hydropneumatic", "roll-left", "HPS / Lean left", "<Keyboard>/leftArrow");
+        RollRight = Keybinds.RegisterButton(Plugin.Guid, "Hydropneumatic", "roll-right", "HPS / Lean right", "<Keyboard>/rightArrow");
         Neutral = Register("neutral", "HPS / Neutral", "Neutral", Key.Home, "<Keyboard>/home");
         TryMigrate();
     }
@@ -39,10 +41,28 @@ internal static class HydroControls
             if (migrated.Contains(binding.Handle.Id)) continue;
             var key = binding.Legacy.Value;
             if (key != Key.None && keyboard == null) continue;
-            // Resolve the actual InputSystem control name; enum names aren't paths.
-            string path = key == Key.None ? "" : "<Keyboard>/" + keyboard![key].name;
-            Keybinds.TryImportLegacyBinding(binding.Handle, path);
-            migrated.Add(binding.Handle.Id); // Existing API records, including unbound, win.
+            try
+            {
+                // Resolve the actual InputSystem control name; enum names aren't paths.
+                string path = "";
+                if (key != Key.None)
+                {
+                    var control = keyboard![key];
+                    if (control == null || string.IsNullOrWhiteSpace(control.name))
+                    {
+                        migrated.Add(binding.Handle.Id);
+                        continue;
+                    }
+                    path = "<Keyboard>/" + control.name;
+                }
+                Keybinds.TryImportLegacyBinding(binding.Handle, path);
+                migrated.Add(binding.Handle.Id); // Existing API records, including unbound, win.
+            }
+            catch (Exception ex)
+            {
+                migrated.Add(binding.Handle.Id);
+                RuntimeHydro.Warn("Legacy keybind migration (" + binding.Handle.Id + ")", ex);
+            }
         }
     }
 

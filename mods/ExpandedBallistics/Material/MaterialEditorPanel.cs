@@ -31,6 +31,7 @@ internal static class MaterialEditorPanel
     private static IReadOnlyList<MaterialEditorRow> filtered = Array.Empty<MaterialEditorRow>();
     private static readonly List<MaterialEditorCassetteRow> cassettes = new();
     private static string? selectedCassette;
+    private static readonly UnityEngine.Color ArchivedTint = new(.435f, .408f, .341f, 1);
 
     internal static bool TryOpen(PlateStructureEditor source, Action refreshAction)
     {
@@ -48,7 +49,7 @@ internal static class MaterialEditorPanel
             }
             Load(source, refreshAction);
             if (!p.Open()) return false;
-            p.SetStatus($"{model!.Rows.Count} materials in {MaterialEditorView.GroupOrder.Length - 1} groups. Changes stay in the editor until you save.", StatusKind.Info);
+            p.SetStatus($"{model!.ActiveCount} materials in {MaterialEditorView.GroupOrder.Length - 1} groups. Changes stay in the editor until you save.", StatusKind.Info);
             return true;
         }
         catch (Exception ex)
@@ -105,11 +106,7 @@ internal static class MaterialEditorPanel
     private static void UpdateFilter()
     {
         if (model == null) { filtered = Array.Empty<MaterialEditorRow>(); return; }
-        filtered = string.IsNullOrWhiteSpace(search)
-            ? model.Rows
-            : model.Rows.Where(r => r.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                                    r.Id.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                                    r.Group.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+        filtered = model.VisibleRows(search);
     }
 
     // ---------------- construction (once) ----------------
@@ -120,8 +117,12 @@ internal static class MaterialEditorPanel
         panel = p;
         p.AllowedContexts = UiContexts.Designer;
         p.StayOpenWhilePaused = true;
+        p.OnCloseRequest = ConfirmIfDirty;
         p.OnClose += () => { session = null; model = null; filtered = Array.Empty<MaterialEditorRow>(); cassettes.Clear(); selectedCassette = null; };
         p.AddShortcut("Ctrl+S", Save, "save");
+        p.AddShortcut("Ctrl+N", AddSimpleMaterial, "new material");
+        p.AddShortcut("Ctrl+D", DuplicateMaterial, "duplicate");
+        p.AddShortcut("Delete", RemoveOrArchiveSelected, "delete / archive");
         p.AddKeyHint("Enter", "save");
         var cols = p.Columns(430, 0, 430);
         BuildList(cols[0]);
@@ -132,7 +133,9 @@ internal static class MaterialEditorPanel
 
     private static void BuildList(Column c)
     {
-        var head = c.Section("Materials", () => model == null ? "" : $"{filtered.Count} of {model.Rows.Count}");
+        var head = c.Section("Materials", () => model == null ? ""
+            : model.ArchivedCount > 0 ? $"{filtered.Count} of {model.ActiveCount} ({model.ArchivedCount} archived)"
+            : $"{filtered.Count} of {model.ActiveCount}");
         head.Tabs(new[] { "Materials", "Cassettes" }, () => tab, i =>
         {
             tab = i;
@@ -141,15 +144,25 @@ internal static class MaterialEditorPanel
         });
         head.TextField(() => search, v => { search = v ?? ""; UpdateFilter(); }, "Search material, ID or group")
             .OnChange(v => { search = v ?? ""; UpdateFilter(); }).MaxChars(40).VisibleWhen(() => tab == 0);
+        var archiveRow = head.Row(8);
+        archiveRow.VisibleWhen(() => tab == 0 && model != null && (model.ArchivedCount > 0 || model.ShowArchived));
+        archiveRow.Label(() => $"Show archived ({model?.ArchivedCount ?? 0})", TextStyle.Small).Flex();
+        archiveRow.Toggle(() => model?.ShowArchived == true, v => { if (model != null) { model.ShowArchived = v; UpdateFilter(); } })
+            .Tooltip("Show archived materials in this list so you can inspect or restore them.");
         c.List<MaterialEditorRow>(() => filtered, (r, row) =>
             {
                 row.Title = r.Label;
-                row.Subtitle = r.Group;
-                row.Tag = r.Group;
+                row.Subtitle = r.Archived ? r.Group + " · Archived" : r.Draft ? r.Group + " · Draft" : r.Group;
+                row.Tag = r.Archived ? "ARCHIVED" : r.Draft ? "DRAFT" : r.Group;
                 row.TagChip = false;
+                row.Value = r.Archived ? "ARCHIVED" : r.Draft ? "DRAFT" : null;
+                row.ValueAccent = r.Draft && !r.Archived;
+                if (r.Archived) row.AccentColor = ArchivedTint;
+                row.Removable = r.Draft || (model?.CanArchive(r.Id) == true);
                 row.Selected = model != null && r.Id == model.SelectedId;
             })
             .OnSelect(r => { model?.Select(r.Id); panel?.SetStatus($"{r.Label} - {r.Group}", StatusKind.Info); })
+            .OnRemove(r => RemoveOrArchive(r.Id))
             .Empty("No material matches this search.").VisibleWhen(() => tab == 0).Fill();
         c.List<MaterialEditorCassetteRow>(() => cassettes, (r, row) =>
             {
@@ -162,11 +175,37 @@ internal static class MaterialEditorPanel
             .OnSelect(r => { selectedCassette = r.Id; panel?.SetStatus($"{r.Label}: {r.Subtitle}", StatusKind.Info); })
             .Empty("No cassette catalogue loaded. The composer can still create one.").VisibleWhen(() => tab == 1).Fill();
         var foot = c.Footer("Actions");
-        foot.Button("Open cassette composer", OpenComposer, ButtonStyle.Primary)
+        var first = foot.Row(8);
+        first.VisibleWhen(() => tab == 0);
+        first.Button("New material", AddSimpleMaterial, ButtonStyle.Primary).WithIcon(Icon.Plus)
+            .Tooltip("Create a new simple passive material draft (Ctrl+N). Works immediately after Save.");
+        first.Button("Duplicate", DuplicateMaterial)
+            .EnabledWhen(() => model?.SelectedId != null)
+            .Tooltip("Copy the selected material's passive stats into a new simple material draft (Ctrl+D).");
+        var second = foot.Row(8);
+        second.VisibleWhen(() => tab == 0);
+        second.Button("Delete", RemoveOrArchiveSelected, ButtonStyle.Danger).Compact()
+            .VisibleWhen(() => model?.IsSelectedDraft == true)
+            .Tooltip("Delete this unsaved draft material (Del).");
+        second.Button("Archive", RemoveOrArchiveSelected, ButtonStyle.Danger).Compact()
+            .VisibleWhen(() => model != null && !model.IsSelectedDraft && !model.IsSelectedArchived)
+            .EnabledWhen(() => model?.CanArchiveSelected == true)
+            .Tooltip(() => model?.SelectedId == "rha"
+                ? "RHA is the game's fallback material and cannot be archived."
+                : "Archive this material (Del): hides it from pickers while keeping it so saved vehicles still load.");
+        second.Button("Restore", RestoreSelected, ButtonStyle.Primary).Compact()
+            .VisibleWhen(() => model?.IsSelectedArchived == true)
+            .Tooltip("Restore this archived material back to the active material lists.");
+        second.Spacer();
+        second.Button("Reload", Reload, ButtonStyle.Quiet).Compact()
+            .Tooltip("Re-read the Technology files and the cassette catalogue. Unsaved changes are discarded.");
+        var third = foot.Row(8);
+        third.Button("Open cassette composer", OpenComposer, ButtonStyle.Normal)
             .EnabledWhen(() => editor != null)
             .Tooltip("Open the cassette composer for the selected plate (or the last inspected plate).");
-        foot.Button("Reload materials", Reload, ButtonStyle.Quiet)
-            .Tooltip("Re-read the Technology files and the cassette catalogue. Unsaved field text is discarded.");
+        third.Button("Reload materials", Reload, ButtonStyle.Quiet)
+            .VisibleWhen(() => tab == 1)
+            .Tooltip("Re-read the Technology files and the cassette catalogue.");
     }
 
     private static void BuildForm(Column c)
@@ -174,6 +213,10 @@ internal static class MaterialEditorPanel
         var form = c.Section("Fields", () => model?.SelectedLabel ?? "No material selected");
         form.SectionVisibleWhen(() => tab == 0);
         form.Label(() => model?.SelectedGroup ?? "", TextStyle.Small);
+        form.Warning("Unsaved simple material draft. Save writes its Technology JSON and refreshes the game immediately.")
+            .Severity(StatusKind.Info).VisibleWhen(() => model?.IsSelectedDraft == true);
+        form.Warning("Archived: hidden from material pickers, kept so saved vehicles still load. Click Restore to show it again.")
+            .Severity(StatusKind.Warning).VisibleWhen(() => model?.IsSelectedArchived == true);
         form.Label("Every value is checked before it reaches the existing save transaction.", TextStyle.Small).Wrap();
         Field(form, "label", "Name");
         Field(form, "date", "Date");
@@ -237,11 +280,12 @@ internal static class MaterialEditorPanel
         live.Label(() => model?.ReactionSummary ?? "", TextStyle.Small).Wrap().VisibleWhen(() => model != null);
         live.Label("Cost / m2 is one square metre at 100 mm actual thickness, in game cost-per-kg units.", TextStyle.Small).Wrap();
         var foot = c.Footer("Save");
+        foot.Label(() => model?.DirtySummary ?? "", TextStyle.Small);
         foot.Label(() => model?.ErrorText ?? "", TextStyle.Small).Wrap();
         var buttons = foot.Row(8);
         buttons.Button("Save", Save, ButtonStyle.Primary).EnabledWhen(() => tab == 0 && model != null && panel?.HasErrors != true)
             .Tooltip("Write Technology, responses, labels and reactions in one transaction with backup and rollback (Ctrl+S).");
-        buttons.Button("Close", () => panel?.Close(), ButtonStyle.Quiet).Tooltip("Close without saving; unsaved field text is discarded (Esc).");
+        buttons.Button("Close", () => panel?.RequestClose(), ButtonStyle.Quiet).Tooltip("Close; asks first when there are unsaved changes (Esc).");
     }
 
     private static void Row(Stack body, string label, Func<string> value)
@@ -252,6 +296,66 @@ internal static class MaterialEditorPanel
     }
 
     // ---------------- actions ----------------
+    private static bool Editing => panel != null && model != null && tab == 0 && panel.CurrentPage == null && !panel.ModalOpen;
+
+    private static void AddSimpleMaterial()
+    {
+        if (!Editing) return;
+        model!.AddSimple();
+        UpdateFilter();
+        panel!.SetStatus($"New simple material draft {model.SelectedLabel}. Save to add it to the game.", StatusKind.Success);
+    }
+
+    private static void DuplicateMaterial()
+    {
+        if (!Editing || model!.SelectedId == null) return;
+        var source = model.SelectedLabel;
+        if (model.DuplicateSelected() == null) return;
+        UpdateFilter();
+        panel!.SetStatus($"Duplicated {source} as {model.SelectedLabel}. Save to add it to the game.", StatusKind.Success);
+    }
+
+    private static void RemoveOrArchiveSelected()
+    {
+        if (!Editing || model!.SelectedId == null) return;
+        RemoveOrArchive(model.SelectedId);
+    }
+
+    private static void RemoveOrArchive(string id)
+    {
+        if (model == null) return;
+        if (id == "rha")
+        {
+            panel?.SetStatus("RHA is the game's fallback material and cannot be archived.", StatusKind.Warning);
+            return;
+        }
+        if (!model.RemoveOrArchive(id, out var wasDraft, out var label))
+        {
+            panel?.SetStatus("This material is already archived. Use Restore to show it again.", StatusKind.Info);
+            return;
+        }
+        UpdateFilter();
+        panel?.SetStatus(wasDraft
+            ? $"Deleted the draft {label}."
+            : $"Archived {label}. Hidden from pickers; saved vehicles still load. Save to apply.",
+            StatusKind.Info);
+    }
+
+    private static void RestoreSelected()
+    {
+        if (!Editing || model!.SelectedId == null || !model.CanRestoreSelected) return;
+        if (!model.Restore(model.SelectedId, out var label)) return;
+        UpdateFilter();
+        panel?.SetStatus($"Restored {label}. Save to apply.", StatusKind.Success);
+    }
+
+    private static bool ConfirmIfDirty()
+    {
+        if (panel == null || model == null || !model.Dirty) return true;
+        panel.Confirm("Discard changes?", model.DirtySummary + ". Close without saving?", "Discard", () => panel.Close(), ButtonStyle.Danger, "Back");
+        return false;
+    }
+
     private static void Save()
     {
         if (panel == null || model == null || session == null || tab != 0) return;
@@ -262,11 +366,31 @@ internal static class MaterialEditorPanel
         }
         try
         {
+            var savedId = model.SelectedId;
+            var savedLabel = model.SelectedLabel ?? "the material";
+            var savedTab = tab;
+            var savedSearch = search;
+            var savedShowArchived = model.ShowArchived;
             model.ApplyPending();
             session.Save();
-            model.Reload();
-            UpdateFilter();
-            panel.SetStatus($"Saved {model.SelectedLabel ?? "the material"}. The live catalogue was refreshed.", StatusKind.Success);
+            if (editor != null && refresh != null)
+            {
+                Load(editor, refresh);
+                tab = savedTab;
+                search = savedSearch;
+                if (model != null)
+                {
+                    model.ShowArchived = savedShowArchived;
+                    if (savedId != null && model.Rows.Any(r => r.Id == savedId)) model.Select(savedId);
+                }
+                UpdateFilter();
+            }
+            else
+            {
+                model.Reload();
+                UpdateFilter();
+            }
+            panel.SetStatus($"Saved {savedLabel}. The live catalogue was refreshed.", StatusKind.Success);
             SprocketExpandedBallistics.Plugin.ModLog.LogInfo("[Material editor] Saved through the existing MaterialEditorDraft transaction.");
         }
         catch (Exception ex)

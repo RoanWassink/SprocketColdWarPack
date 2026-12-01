@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace SprocketExpandedBallistics.Materials;
 
-internal sealed record MaterialEditorRow(string Id, string Label, string Group, string Behavior, int Index);
+internal sealed record MaterialEditorRow(string Id, string Label, string Group, string Behavior, int Index, bool Draft = false, bool Archived = false);
 
 internal readonly record struct MaterialEditorCheck(bool Ok, string? Error, double Value);
 

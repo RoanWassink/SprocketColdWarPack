@@ -47,6 +47,8 @@ internal static class HeatTracker
     private static readonly List<IntPtr> stale = new();
     private static readonly HashSet<IntPtr> alive = new();
     internal static HeatSettings Settings { get; private set; } = new();
+    internal static ConfigEntry<bool>? EnabledEntry;
+    internal static ConfigEntry<float>? AmbientEntry, HullContrastEntry, FullScaleEntry, EngineScaleEntry, ExhaustScaleEntry, BarrelScaleEntry, WreckScaleEntry, PollHzEntry, MaxRangeEntry;
     private static float pollAt, summaryAt;
     private static int logs, shotLogs, diagLogs;
     private static string cameraLabel = "none"; private static IntPtr cameraLabelId;
@@ -57,16 +59,27 @@ internal static class HeatTracker
     {
         var d = new HeatSettings();
         ConfigEntry<float> F(string key, float value, string text) => c.Bind("Heat", key, value, text);
+        ConfigEntry<float> FR(string key, float value, float min, float max, string text) => c.Bind("Heat", key, value, new ConfigDescription(text, new AcceptableValueRange<float>(min, max)));
+        EnabledEntry = c.Bind("Heat", "Enabled", d.Enabled, "Per-vehicle heat model (engine/exhaust, barrel, wrecks). False = 0.3.x uniform vehicle heat.");
+        AmbientEntry = FR("AmbientC", d.AmbientC, -40f, 60f, "Ambient temperature in degC (diagnostics and reference).");
+        FullScaleEntry = FR("FullScaleKelvin", d.FullScaleKelvin, 10f, 300f, "Temperature rise (K) that adds full signal above the hull; smaller = hot spots saturate sooner.");
+        HullContrastEntry = FR("HullContrast", d.HullContrast, 0f, 1f, "Cold hull signal above its surroundings (0..1).");
+        EngineScaleEntry = FR("EngineScale", d.EngineScale, 0f, 3f, "Signal scale of the engine-compartment hot spot.");
+        ExhaustScaleEntry = FR("ExhaustScale", d.ExhaustScale, 0f, 3f, "Signal scale of exhaust outlet hot spots.");
+        BarrelScaleEntry = FR("BarrelScale", d.BarrelScale, 0f, 3f, "Signal scale of the barrel after firing.");
+        WreckScaleEntry = FR("WreckScale", d.WreckScale, 0f, 3f, "Signal scale of burning/cooling wreck heat.");
+        PollHzEntry = FR("PollHz", d.PollHz, 0.5f, 10f, "Native polling rate for vehicles in view (0.5..10 Hz).");
+        MaxRangeEntry = FR("MaxRangeM", d.MaxRangeM, 500f, 10000f, "Vehicles farther than this are not polled or drawn (m).");
         var s = new HeatSettings
         {
-            Enabled = c.Bind("Heat", "Enabled", d.Enabled, "Per-vehicle heat model (engine/exhaust, barrel, wrecks). False = 0.3.x uniform vehicle heat.").Value,
-            AmbientC = F("AmbientC", d.AmbientC, "Ambient temperature in degC (diagnostics and reference).").Value,
-            FullScaleKelvin = F("FullScaleKelvin", d.FullScaleKelvin, "Temperature rise (K) that adds full signal above the hull; smaller = hot spots saturate sooner.").Value,
-            HullContrast = F("HullContrast", d.HullContrast, "Cold hull signal above its surroundings (0..1).").Value,
-            EngineScale = F("EngineScale", d.EngineScale, "Signal scale of the engine-compartment hot spot.").Value,
-            ExhaustScale = F("ExhaustScale", d.ExhaustScale, "Signal scale of exhaust outlet hot spots.").Value,
-            BarrelScale = F("BarrelScale", d.BarrelScale, "Signal scale of the barrel after firing.").Value,
-            WreckScale = F("WreckScale", d.WreckScale, "Signal scale of burning/cooling wreck heat.").Value,
+            Enabled = EnabledEntry.Value,
+            AmbientC = AmbientEntry.Value,
+            FullScaleKelvin = FullScaleEntry.Value,
+            HullContrast = HullContrastEntry.Value,
+            EngineScale = EngineScaleEntry.Value,
+            ExhaustScale = ExhaustScaleEntry.Value,
+            BarrelScale = BarrelScaleEntry.Value,
+            WreckScale = WreckScaleEntry.Value,
             EngineIdleRiseK = F("EngineIdleRiseK", d.EngineIdleRiseK, "Engine deck rise above ambient at idle (K).").Value,
             EngineFullRiseK = F("EngineFullRiseK", d.EngineFullRiseK, "Engine deck rise at full load (K).").Value,
             EngineWarmTauS = F("EngineWarmTauS", d.EngineWarmTauS, "Engine warm-up time constant (s).").Value,
@@ -86,14 +99,41 @@ internal static class HeatTracker
             EngineSpotRadiusM = F("EngineSpotRadiusM", d.EngineSpotRadiusM, "Engine spot radius when the part bounds are unusable (m).").Value,
             ExhaustSpotRadiusM = F("ExhaustSpotRadiusM", d.ExhaustSpotRadiusM, "Exhaust spot radius (m).").Value,
             BarrelSpotCalibers = F("BarrelSpotCalibers", d.BarrelSpotCalibers, "Barrel spot radius in calibers.").Value,
-            PollHz = F("PollHz", d.PollHz, "Native polling rate for vehicles in view (0.5..10 Hz).").Value,
-            MaxRangeM = F("MaxRangeM", d.MaxRangeM, "Vehicles farther than this are not polled or drawn (m).").Value,
+            PollHz = PollHzEntry.Value,
+            MaxRangeM = MaxRangeEntry.Value,
             InvertSpotY = c.Bind("Heat", "InvertSpotY", d.InvertSpotY, "Flip hot spots vertically if they appear mirrored on the sensor image.").Value,
             FarSideWeight = F("FarSideWeight", d.FarSideWeight, "Fraction of engine/exhaust heat still shown when it sits on the far side of the hull (0 = hidden, as 0.4.0-0.4.2).").Value
         };
         s.ReadSurface((key, value, text) => F(key, value, text).Value);
         try { s.Validate(); Settings = s; }
         catch (Exception ex) { Settings = d; Plugin.Instance.Log.LogWarning("[Heat] " + ex.Message + " All [Heat] defaults used."); }
+        void SyncHeat()
+        {
+            try
+            {
+                Settings.Enabled = EnabledEntry.Value;
+                Settings.AmbientC = AmbientEntry.Value;
+                Settings.FullScaleKelvin = FullScaleEntry.Value;
+                Settings.HullContrast = HullContrastEntry.Value;
+                Settings.EngineScale = EngineScaleEntry.Value;
+                Settings.ExhaustScale = ExhaustScaleEntry.Value;
+                Settings.BarrelScale = BarrelScaleEntry.Value;
+                Settings.WreckScale = WreckScaleEntry.Value;
+                Settings.PollHz = PollHzEntry.Value;
+                Settings.MaxRangeM = MaxRangeEntry.Value;
+            }
+            catch { }
+        }
+        EnabledEntry.SettingChanged += (_, _) => SyncHeat();
+        AmbientEntry.SettingChanged += (_, _) => SyncHeat();
+        FullScaleEntry.SettingChanged += (_, _) => SyncHeat();
+        HullContrastEntry.SettingChanged += (_, _) => SyncHeat();
+        EngineScaleEntry.SettingChanged += (_, _) => SyncHeat();
+        ExhaustScaleEntry.SettingChanged += (_, _) => SyncHeat();
+        BarrelScaleEntry.SettingChanged += (_, _) => SyncHeat();
+        WreckScaleEntry.SettingChanged += (_, _) => SyncHeat();
+        PollHzEntry.SettingChanged += (_, _) => SyncHeat();
+        MaxRangeEntry.SettingChanged += (_, _) => SyncHeat();
         Clear();
     }
     internal static void Clear() { entries.Clear(); stale.Clear(); alive.Clear(); logs = shotLogs = diagLogs = 0; cameraTransform = null; cameraId = IntPtr.Zero; cameraLabelId = IntPtr.Zero; cameraLabel = "none"; }

@@ -27,9 +27,11 @@ public sealed class Plugin : BasePlugin
         Instance=this;
         Enabled=Config.Bind("General","Enabled",true,"Enable firing. Disabling clears effects but never replenishes ammunition. Controls are in the shared Settings keybind menu.");
         SoundVolume=Config.Bind("Audio","LaunchVolume",.6f,new ConfigDescription("Authored launch and grenade-deployment sounds; zero mutes both.",new AcceptableValueRange<float>(0,1)));
+        var detailedLogging=Config.Bind("Diagnostics","DetailedLogging",false,"Verbose trace lines for testing. Warnings and errors are always logged.");
         // Metadata is additive; action registration still uses the original button contract.
         var metadata=typeof(Keybinds).GetMethod("RegisterModMetadata",new[]{typeof(string),typeof(string),typeof(string)});
         metadata?.Invoke(null,new object[]{Guid,"Nero","Smoke Launchers"});
+        ModSettingsBridge.Register(Enabled, SoundVolume, detailedLogging);
         Fire=Keybinds.RegisterButton(Guid,"Smoke Launchers","fire-salvo","Fire smoke salvo","<Keyboard>/g");
         harmony=new Harmony(Guid);
         try { harmony.PatchAll(typeof(Hooks)); AddComponent<SmokeDriver>(); }

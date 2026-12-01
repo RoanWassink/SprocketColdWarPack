@@ -78,6 +78,7 @@ internal static class RuntimeSpall
             if((f.flags&FragmentFlag.OriginalPenetrator)!=0&&(f.flags&(FragmentFlag.Killed|FragmentFlag.Evaluated))==0)
             {
                 var apheState=impactContext.GetApheState(sim.Pointer);
+                apheState.PendingBlockRhaMm=0;
                 if(f.materialIndex<0&&apheState.FuseArmed&&!apheState.Detonated)
                 {
                     var aphe=EffectiveAphe(impactContext);
@@ -184,11 +185,15 @@ internal static class RuntimeSpall
         if(state.Detonated)return;
         var aphe=EffectiveAphe(context);
         var f=sim.fragments[index];
+        bool deflectedAncestor=scope.AphePreMaterial>=0&&ApheRules.HasDeflectedSolidAncestor(f.parentIndex,
+            idx=>idx>=0&&idx<sim.FragmentCount ? (sim.fragments[idx].parentIndex,sim.fragments[idx].materialIndex,(ushort)sim.fragments[idx].flags) : null);
+        var pendingRha=state.PendingBlockRhaMm;
+        state.PendingBlockRhaMm=0;
+        if(pendingRha>0&&ApheRules.ShouldCommitBlockRha((ushort)f.flags,deflectedAncestor))
+            state.AccumulatedRhaMm+=pendingRha;
         if(!state.FuseArmed)
         {
-            if(scope.AphePreMaterial>=0
-                &&(f.flags&(FragmentFlag.Killed|FragmentFlag.Embedded|FragmentFlag.Deflected))==0
-                &&ApheRules.IsFuseArmed(state.AccumulatedRhaMm,aphe))
+            if(scope.AphePreMaterial>=0)
             {
                 bool exitedToAir=false;
                 for(int i=scope.ApheCountBefore;i<sim.FragmentCount;i++)
@@ -200,7 +205,7 @@ internal static class RuntimeSpall
                         &&c.materialIndex<0)
                     {exitedToAir=true;break;}
                 }
-                if(exitedToAir)
+                if(ApheRules.CanArmFuseOnSolidExit(scope.AphePreMaterial,(ushort)f.flags,deflectedAncestor,exitedToAir,state.AccumulatedRhaMm,aphe))
                 {
                     state.FuseArmed=true;
                     state.RemainingDelayM=Math.Max(0,aphe.FuseDelayMeters);
@@ -572,7 +577,7 @@ internal static class RuntimeSpall
         var solid=__result.MaterialIndex>=0;
         if(solid){if(__result.MaterialIndex>=__5.Length)return;length*=Math.Max(0,__5[__result.MaterialIndex].rhaFactor);}
         if(solid&&context.Behavior=="aphe"&&length>0)
-            context.GetApheState(sim.Pointer).AccumulatedRhaMm+=length;
+            context.GetApheState(sim.Pointer).PendingBlockRhaMm+=length;
         var chemical=SpallBalance.IsChemicalLayerBehavior(context.Behavior);
         if(chemical&&ReleaseDiagnostics.Enabled&&solid&&layerStructure is {} structure&&chemicalDiagnosticBudget>0)
         {

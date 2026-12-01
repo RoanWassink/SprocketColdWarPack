@@ -8,6 +8,7 @@ using Il2CppInterop.Runtime;
 namespace SprocketStabilization;
 
 [BepInPlugin("sprocket.stabilization", "Sprocket Stabilization", "0.7.4")]
+[BepInDependency("sprocket.keybinds", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BasePlugin
 {
     internal static ManualLogSource ModLog = null!;
@@ -31,6 +32,7 @@ public sealed class Plugin : BasePlugin
     internal static ConfigEntry<float>? BoostMaxAcceleration;
 
     internal static ConfigEntry<float>? BoostMaxBrakeAcceleration;
+    internal static ConfigEntry<bool>? DetailedLogging;
 
     private Harmony? editor;
     private Harmony? stabilizerEditor;
@@ -60,10 +62,10 @@ public sealed class Plugin : BasePlugin
             "Stabilizer",
             "TorqueMultiplier",
             StabilizerBoost.DefaultTorqueMultiplier,
-            "Native turret torque multiplier applied while a drive is marked stabilized. " +
-            "Higher values make the drive hold and follow the aim harder. Must be finite and in " +
-            "[" + StabilizerBoost.MinTorqueMultiplier + ", " + StabilizerBoost.MaxTorqueMultiplier +
-            "]; an invalid value falls back to " + StabilizerBoost.DefaultTorqueMultiplier + ".");
+            new ConfigDescription(
+                "Native turret torque multiplier applied while a drive is marked stabilized. " +
+                "Higher values make the drive hold and follow the aim harder.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinTorqueMultiplier, StabilizerBoost.MaxTorqueMultiplier)));
 
         RealisticLimits = Config.Bind(
             "Stabilizer",
@@ -78,53 +80,52 @@ public sealed class Plugin : BasePlugin
             "Stabilizer",
             "HorizontalMaxTraverseRate",
             StabilizerBoost.DefaultHorizontalMaxTraverseRate,
-            "Realistic traverse ceiling in degrees per second for the horizontal turret drive. " +
-            "Must be finite and in [" + StabilizerBoost.MinMaxTraverseRate + ", " +
-            StabilizerBoost.MaxMaxTraverseRate + "].");
+            new ConfigDescription(
+                "Realistic traverse ceiling in degrees per second for the horizontal turret drive.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinMaxTraverseRate, StabilizerBoost.MaxMaxTraverseRate)));
 
         ElevationMaxTraverseRate = Config.Bind(
             "Stabilizer",
             "ElevationMaxTraverseRate",
             StabilizerBoost.DefaultElevationMaxTraverseRate,
-            "Realistic elevation ceiling in degrees per second for the elevation ring or laying drive. " +
-            "Must be finite and in [" + StabilizerBoost.MinMaxTraverseRate + ", " +
-            StabilizerBoost.MaxMaxTraverseRate + "].");
+            new ConfigDescription(
+                "Realistic elevation ceiling in degrees per second for the elevation ring or laying drive.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinMaxTraverseRate, StabilizerBoost.MaxMaxTraverseRate)));
 
         ResponseTimeSeconds = Config.Bind(
             "Stabilizer",
             "ResponseTimeSeconds",
             StabilizerBoost.DefaultResponseTimeSeconds,
-            "Seconds the drive may take to reach its maximum rate. Acceleration and braking are derived as " +
-            "rate / response time (24 deg/s over 0.75 s means 32 deg/s^2). Must be finite and in [" +
-            StabilizerBoost.MinResponseTimeSeconds + ", " + StabilizerBoost.MaxResponseTimeSeconds + "].");
+            new ConfigDescription(
+                "Seconds the drive may take to reach its maximum rate. Acceleration and braking are derived as rate / response time.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinResponseTimeSeconds, StabilizerBoost.MaxResponseTimeSeconds)));
 
         BoostMaxTraverseRate = Config.Bind(
             "Stabilizer",
             "MaxTraverseRate",
             StabilizerBoost.DefaultMaxTraverseRate,
-            "Only used when OverrideRateLimits=true. Degrees per second cap requested from the " +
-            "behaviour while stabilized. The native limit is never raised: the written value is the " +
-            "drive ceiling for that call. Must be finite and in " +
-            "[" + StabilizerBoost.MinMaxTraverseRate + ", " + StabilizerBoost.MaxMaxTraverseRate +
-            "]; an invalid value falls back to " + StabilizerBoost.DefaultMaxTraverseRate + ".");
+            new ConfigDescription(
+                "Only used when OverrideRateLimits=true. Degrees per second cap requested from the behaviour while stabilized.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinMaxTraverseRate, StabilizerBoost.MaxMaxTraverseRate)));
 
         BoostMaxAcceleration = Config.Bind(
             "Stabilizer",
             "MaxAcceleration",
             StabilizerBoost.DefaultMaxAcceleration,
-            "Only used when OverrideRateLimits=true. Acceleration limit requested from the behaviour " +
-            "while stabilized. Must be finite and in " +
-            "[" + StabilizerBoost.MinMaxAcceleration + ", " + StabilizerBoost.MaxMaxAcceleration +
-            "]; an invalid value falls back to " + StabilizerBoost.DefaultMaxAcceleration + ".");
+            new ConfigDescription(
+                "Only used when OverrideRateLimits=true. Acceleration limit requested from the behaviour while stabilized.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinMaxAcceleration, StabilizerBoost.MaxMaxAcceleration)));
 
         BoostMaxBrakeAcceleration = Config.Bind(
             "Stabilizer",
             "MaxBrakeAcceleration",
             StabilizerBoost.DefaultMaxBrakeAcceleration,
-            "Only used when OverrideRateLimits=true. Braking limit requested from the behaviour while " +
-            "stabilized. Must be finite and in " +
-            "[" + StabilizerBoost.MinMaxBrakeAcceleration + ", " + StabilizerBoost.MaxMaxBrakeAcceleration +
-            "]; an invalid value falls back to " + StabilizerBoost.DefaultMaxBrakeAcceleration + ".");
+            new ConfigDescription(
+                "Only used when OverrideRateLimits=true. Braking limit requested from the behaviour while stabilized.",
+                new AcceptableValueRange<float>(StabilizerBoost.MinMaxBrakeAcceleration, StabilizerBoost.MaxMaxBrakeAcceleration)));
+
+        DetailedLogging = Config.Bind("Diagnostics", "DetailedLogging", false, "Verbose trace lines for testing. Warnings and errors are always logged.");
+        ModSettingsBridge.Register();
 
         editor = new Harmony("sprocket.stabilization.editor");
         try { editor.PatchAll(typeof(RuntimeDriveStabilizationEditor)); }

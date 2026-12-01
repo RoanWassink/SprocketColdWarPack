@@ -9,14 +9,23 @@ internal static class LayoutMemoryHooks
 {
     // Capture primitive user settings, not native objects that get destroyed when
     // replacing a part. Direct setters avoid MarkModified recursion during Build.
+    private static readonly PropertyInfo[] RoadwheelProps = Resolve(typeof(WheelBlueprint), new[] { "ModelPartGuid", "NumberPerAxle", "AxleOffset", "SpacingOnAxle", "Diameter", "Width", "GenerateColliders" });
+    private static readonly PropertyInfo[] MountProps = Resolve(typeof(WheelMountBlueprint), new[] { "HeightOffset", "ForwardOffset", "SideOffset", "RearFacing", "Scale" });
+    private static readonly PropertyInfo[] ArrayProps = Resolve(typeof(WheelMountArrayBlueprint), new[] { "Spacing", "Length", "Count", "InterleaveOverlapFraction", "GroupSpacing", "GroupingCount", "GroupingOffset", "ForwardOrigin", "HeightOrigin", "SideOrigin", "ForwardOffset", "HeightOffset", "SideOffset", "Angle", "SyncLength", "SpacingMode" });
+    private static readonly PropertyInfo[] SuspensionProps = Resolve(typeof(SuspensionBlueprint), new[] { "TargetAngle", "MaxUpTravelLimiter", "Damper", "ArmLength" });
+
+    private static PropertyInfo[] Resolve(Type type, string[] names) =>
+        names.Select(n => type.GetProperty(n) ?? throw new MissingMemberException(type.Name, n)).ToArray();
+
     private sealed class Values
     {
         private readonly PropertyInfo[] properties;
         private readonly object?[] values;
-        internal Values(object source, Type type, string[] names)
+        internal Values(object source, PropertyInfo[] properties)
         {
-            properties = names.Select(n => type.GetProperty(n) ?? throw new MissingMemberException(type.Name, n)).ToArray();
-            values = properties.Select(p => p.GetValue(source)).ToArray();
+            this.properties = properties;
+            values = new object?[properties.Length];
+            for (int i = 0; i < properties.Length; i++) values[i] = properties[i].GetValue(source);
         }
         internal void Apply(object target)
         { for (int i = 0; i < properties.Length; i++) properties[i].SetValue(target, values[i]); }
@@ -24,10 +33,10 @@ internal static class LayoutMemoryHooks
     private sealed record Layout(Values Wheel, Values Mount, Values Array, Values Suspension)
     {
         internal static Layout Capture(TrackPackedBlueprint b) => new(
-            new(b.Roadwheel, typeof(WheelBlueprint), new[] { "ModelPartGuid", "NumberPerAxle", "AxleOffset", "SpacingOnAxle", "Diameter", "Width", "GenerateColliders" }),
-            new(b.RoadwheelMount, typeof(WheelMountBlueprint), new[] { "HeightOffset", "ForwardOffset", "SideOffset", "RearFacing", "Scale" }),
-            new(b.Roadwheels, typeof(WheelMountArrayBlueprint), new[] { "Spacing", "Length", "Count", "InterleaveOverlapFraction", "GroupSpacing", "GroupingCount", "GroupingOffset", "ForwardOrigin", "HeightOrigin", "SideOrigin", "ForwardOffset", "HeightOffset", "SideOffset", "Angle", "SyncLength", "SpacingMode" }),
-            new(b.Suspension, typeof(SuspensionBlueprint), new[] { "TargetAngle", "MaxUpTravelLimiter", "Damper", "ArmLength" }));
+            new(b.Roadwheel, RoadwheelProps),
+            new(b.RoadwheelMount, MountProps),
+            new(b.Roadwheels, ArrayProps),
+            new(b.Suspension, SuspensionProps));
         internal void Apply(TrackPackedBlueprint b)
         { Wheel.Apply(b.Roadwheel); Mount.Apply(b.RoadwheelMount); Array.Apply(b.Roadwheels); Suspension.Apply(b.Suspension); }
     }

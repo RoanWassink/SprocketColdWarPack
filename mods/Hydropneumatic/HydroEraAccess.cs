@@ -16,8 +16,9 @@ internal static class HydroEraAccess
             var design = vehicle?.DesignInfo;
             var eras = VehicleClassifications.eras;
             if (design == null || eras == null || eras.Length == 0) return false;
-            var starts = new DateTime[eras.Length];
-            for (int i = 0; i < eras.Length; i++)
+            int count = eras.Length;
+            Span<DateTime> starts = count <= 32 ? stackalloc DateTime[count] : new DateTime[count];
+            for (int i = 0; i < count; i++)
             {
                 if (eras[i] == null) return false;
                 starts[i] = Date(eras[i].StartDate);

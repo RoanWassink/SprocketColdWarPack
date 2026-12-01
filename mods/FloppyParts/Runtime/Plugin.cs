@@ -8,6 +8,7 @@ using HarmonyLib;
 namespace SprocketFloppyParts;
 
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+[BepInDependency("sprocket.keybinds", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BasePlugin
 {
     internal const string PluginGuid = "sprocket.floppyparts";
@@ -50,7 +51,7 @@ public sealed class Plugin : BasePlugin
         DetailedLogging = Config.Bind(
             "Diagnostics",
             "DetailedLogging",
-            true,
+            false,
             "Log overlay builds, material loads, and persistence activity.");
         TrustUnknownGameBuild = Config.Bind(
             "Compatibility",
@@ -99,6 +100,8 @@ public sealed class Plugin : BasePlugin
             "ExhaustAndVentAirflowEnabled",
             true,
             "Simulate live engine exhaust and radiator vent airflow fluttering nearby cloth, rubber, and hinged plates.");
+
+        ModSettingsBridge.Register();
 
         var sha256 = ComputeGameAssemblySha256();
         var (allowed, reason) = GameBuildGateCore.Evaluate(sha256, TrustUnknownGameBuild.Value);

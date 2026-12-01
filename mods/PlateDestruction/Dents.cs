@@ -156,7 +156,33 @@ internal static class MeshOps
 
         RimCapData? rim=null;
         if(topologyChanged&&filterBroken&&Plugin.Instance.RimCapsEnabled.Value)
-            rim=RimCapBuilder.Build(sm,c=>tg.AppliedBroken.Contains(c),tg.ThicknessMm/1000.0/tg.Scale);
+        {
+            bool anyNonChannel=false;
+            if(tg.ChannelHoleIds.Count==0)anyNonChannel=true;
+            else foreach(int c in tg.AppliedBroken)if(!tg.ChannelHoleIds.Contains(c)){anyNonChannel=true;break;}
+            if(anyNonChannel)
+                rim=RimCapBuilder.Build(sm,c=>tg.AppliedBroken.Contains(c)&&!tg.ChannelHoleIds.Contains(c),tg.ThicknessMm/1000.0/tg.Scale);
+
+            if(tg.ChannelTunnels.Count>0)
+            {
+                var tun=ChannelTunnelBuilder.Build(tg.ChannelTunnels,sm);
+                if(tun!=null)
+                {
+                    if(rim==null)rim=tun;
+                    else
+                    {
+                        int off=rim.Verts.Count;
+                        rim.Verts.AddRange(tun.Verts);
+                        rim.Normals.AddRange(tun.Normals);
+                        rim.Tangents.AddRange(tun.Tangents);
+                        rim.UV.AddRange(tun.UV);
+                        rim.UV2.AddRange(tun.UV2);
+                        rim.Colors.AddRange(tun.Colors);
+                        for(int k=0;k<tun.Tris.Count;k++)rim.Tris.Add(tun.Tris[k]+off);
+                    }
+                }
+            }
+        }
         if(topologyChanged)tg.HasRimCaps=rim!=null&&rim.Verts.Count>0;
 
         int rimVc=rim?.Verts.Count??0;
@@ -370,14 +396,16 @@ internal static class MeshOps
     }
 }
 
-/// <summary>0.7.0: One localized ragged hole punched by a blast, recorded for replaying onto rebased/lazy LOD targets.</summary>
+/// <summary>0.7.0/1.0.4/1.0.5: One localized hole (blast or kinetic/HEAT channel) recorded for replaying onto rebased/lazy LOD targets.</summary>
 internal sealed class HoleEvent
 {
-    internal V3 Center,Normal,BlastLocal;
-    internal double RadiusM,CurlDepthM,CurlWidthM;
+    internal V3 Center,Normal,BlastLocal,ShotDir,InnerCenter,InnerNormal;
+    internal double RadiusM,CurlDepthM,CurlWidthM,MaxAlongBackM,MaxAlongFrontM,RaggedAmp,CoreEdgeM,DepthRoughness;
+    internal SplashCrownSpec OuterCrown,InnerCrown;
     internal PlateSide Side;
     internal int HoleId;
     internal uint Seed;
+    internal bool IsChannel,HasTunnel;
 }
 
 /// <summary>One renderer (high or low detail) of a dented plate.</summary>
@@ -398,6 +426,8 @@ internal sealed class DentTarget
     internal Il2CppStructArray<Vector3>? VertBuf,NormBuf;
     internal Il2CppStructArray<Vector4>? TanBuf;
     internal readonly HashSet<int> AppliedBroken=new();
+    internal readonly HashSet<int> ChannelHoleIds=new();
+    internal readonly List<ChannelTunnelSpec> ChannelTunnels=new();
     internal readonly List<DentEvent> Events=new();
     internal readonly List<HoleEvent> Holes=new();
     internal int AppliedHoles;

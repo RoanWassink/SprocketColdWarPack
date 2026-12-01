@@ -28,7 +28,8 @@ internal static class SolidBlockOverlay
         internal int Triangles,Hidden,Surface,Inside,Outside;
         internal readonly List<bool> HiddenTriangles=new();
         // 0.22.84: the bands (ApplyBands)
-        internal bool Bands;internal string? BandRefusal;internal double BandMs;internal int BandPoints,BandNeighbour,BandPieces,BandRim;
+        internal bool Bands;internal string? BandRefusal;internal double BandMs;internal int BandPoints,BandNeighbour,BandPieces,BandRim,BandWedgePieces;
+        internal Vector3? VehicleCentre{get;set;}
     }
     /// <summary>The recipe layer shown: the thickest solid (not air) layer by its depth in the strip (thickness / cos tilt, as CassetteDepthStrip), the first of equals;
     /// its index in the recipe, or 0 for a recipe without layers (the strip of the game's default, rha).</summary>
@@ -106,7 +107,7 @@ internal static class SolidBlockOverlay
     /// (a seam, a skin outside the shape) takes the d of the nearest point that has one. When this fails (no mesh, not closed, no front direction, no point with a d, an error),
     /// the plate keeps the one colour of <see cref="Apply"/> and <see cref="Report.BandRefusal"/> says why; nothing is thrown.
     /// </summary>
-    internal static OverlayCopy ApplyBands(OverlayCopy copy,string? meshJson,CassettePreset? preset,Vector3? forward,Report? report=null)
+    internal static OverlayCopy ApplyBands(OverlayCopy copy,string? meshJson,CassettePreset? preset,Vector3? forward,Report? report=null,Vector3? vehicleCentre=null)
     {
         report??=new Report();
         var solid=Apply(copy,meshJson,preset,report);
@@ -118,7 +119,7 @@ internal static class SolidBlockOverlay
             if(copy.Uv.Length!=copy.Vertices.Length){report.BandRefusal="the overlay has not one depth per point";return solid;}
             BandComputations++;
             var watch=System.Diagnostics.Stopwatch.StartNew();
-            var d=Depths(copy.Vertices,copy.Triangles,meshJson,f,report);
+            var d=Depths(copy.Vertices,copy.Triangles,meshJson,f,report,vehicleCentre??report.VehicleCentre);
             watch.Stop();report.BandMs=watch.Elapsed.TotalMilliseconds;
             if(d==null)return solid;
             var uv=new Vector2[copy.Uv.Length];
@@ -134,20 +135,24 @@ internal static class SolidBlockOverlay
     }
     private sealed class BandTriangle{internal double Au,Av,Bu,Bv,Cu,Cv,Sa,Sb,Sc,Det;internal int Piece;}
     /// <summary>d per point of the overlay (null: refused, the reason in the report).</summary>
-    internal static float[]? Depths(Vector3[] vertices,int[] triangles,string json,Vector3 forward,Report report)
+    internal static float[]? Depths(Vector3[] vertices,int[] triangles,string json,Vector3 forward,Report report,Vector3? vehicleCentre=null)
     {
         var (points,faces)=Read(json);int n=faces.Length;
         // pieces: faces joined by an edge (as SolidShape)
         var parent=Enumerable.Range(0,n).ToArray();int Find(int i){while(parent[i]!=i)i=parent[i]=parent[parent[i]];return i;}
         var edges=new Dictionary<(int,int),int>();
+        var edgeUsers=new Dictionary<(int,int),List<(int Face,bool Forward)>>();
         for(int fi=0;fi<n;fi++)for(int j=0;j<faces[fi].Length;j++)
         {
             int a=faces[fi][j],b=faces[fi][(j+1)%faces[fi].Length];var key=(Math.Min(a,b),Math.Max(a,b));
             if(edges.TryGetValue(key,out var other))parent[Find(fi)]=Find(other);else edges[key]=fi;
+            if(!edgeUsers.TryGetValue(key,out var list))edgeUsers[key]=list=new();
+            list.Add((fi,a<b));
         }
         var pieceOf=new int[n];var ids=new Dictionary<int,int>();for(int fi=0;fi<n;fi++){var r=Find(fi);if(!ids.TryGetValue(r,out var id))ids[r]=id=ids.Count;pieceOf[fi]=id;}
         int pieces=ids.Count;report.BandPieces=pieces;
         var fw=Norm(new Vector3d(forward.X,forward.Y,forward.Z));
+        var wedgeProjection=DetectWedgeProjections(points,faces,pieceOf,pieces,edgeUsers,fw,vehicleCentre,report);
         var u=Norm(Vector3d.Cross(fw,Math.Abs(fw.X)<.6?new Vector3d(1,0,0):new Vector3d(0,1,0)));var v=Vector3d.Cross(fw,u);
         var lo=Enumerable.Repeat(new Vector3d(double.MaxValue,double.MaxValue,double.MaxValue),pieces).ToArray();var hi=Enumerable.Repeat(new Vector3d(double.MinValue,double.MinValue,double.MinValue),pieces).ToArray();
         var tris=new List<BandTriangle>();var fans=new List<(Vector3d A,Vector3d B,Vector3d C)>[pieces];for(int p=0;p<pieces;p++)fans[p]=new();
@@ -240,7 +245,12 @@ internal static class SolidBlockOverlay
         for(int q=0;q<unique.Count;q++)
         {
             depth[q]=double.NaN;int piece=pieceOfPoint[q]=PieceOf(unique[q]);if(piece<0)continue;
-            depth[q]=Sample(unique[q],piece,true,out rims[q]);
+            if(wedgeProjection[piece] is {} wp)
+            {
+                depth[q]=Math.Clamp((-Vector3d.Dot(unique[q],wp.Axis)-wp.SMin)/(wp.SMax-wp.SMin),0,1);
+                rims[q]=false;
+            }
+            else depth[q]=Sample(unique[q],piece,true,out rims[q]);
         }
         // On a rim (a thin edge where the front and the back of the block meet) d is 0 for the front and 1 for the back: each point of the overlay there is measured
         // 0.5 mm into the triangles it belongs to, so that a front triangle gets the d of the front and a back triangle that of the back.
@@ -293,6 +303,147 @@ internal static class SolidBlockOverlay
             filled[q]=depth[best];report.BandNeighbour++;
         }
         var result=new float[vertices.Length];for(int i=0;i<result.Length;i++)result[i]=(float)(own.TryGetValue(i,out var r)?r:filled[map[i]]);
+        return result;
+    }
+    private readonly record struct WedgeProjection(Vector3d Axis,double SMin,double SMax);
+    /// <summary>
+    /// 0.22.115: tapered/wedge solid blocks with sharp front-to-back rims and without parallel side walls suffer from rim-probe noise and zero-band
+    /// slopes under per-ray depth. Detect such orientable pieces and project d cleanly from outer tip (0) to mounting/back wall (1).
+    /// </summary>
+    private static WedgeProjection?[] DetectWedgeProjections(Vector3d[] points,int[][] faces,int[] pieceOf,int pieces,
+        Dictionary<(int,int),List<(int Face,bool Forward)>> edgeUsers,Vector3d fw,Vector3? vehicleCentre,Report report)
+    {
+        var result=new WedgeProjection?[pieces];
+        int n=faces.Length;
+        var flip=new bool?[n];
+        var orientable=Enumerable.Repeat(true,pieces).ToArray();
+        foreach(var list in edgeUsers.Values)
+            if(list.Count!=2)foreach(var entry in list)orientable[pieceOf[entry.Face]]=false;
+        var queue=new Queue<int>();
+        for(int start=0;start<n;start++)
+        {
+            int p=pieceOf[start];
+            if(!orientable[p]||flip[start]!=null)continue;
+            flip[start]=false;queue.Enqueue(start);
+            while(queue.Count>0)
+            {
+                int fi=queue.Dequeue();
+                var face=faces[fi];
+                for(int j=0;j<face.Length;j++)
+                {
+                    int a=face[j],b=face[(j+1)%face.Length];
+                    var list=edgeUsers[(Math.Min(a,b),Math.Max(a,b))];
+                    var mine=list[0].Face==fi?list[0]:list[1];
+                    var other=list[0].Face==fi?list[1]:list[0];
+                    bool want=(mine.Forward^flip[fi]!.Value)==other.Forward;
+                    if(flip[other.Face]==null){flip[other.Face]=want;queue.Enqueue(other.Face);}
+                    else if(flip[other.Face]!=want)orientable[p]=false;
+                }
+            }
+        }
+        var pieceFaces=new List<int>[pieces];for(int p=0;p<pieces;p++)pieceFaces[p]=new();
+        var volumes=new double[pieces];
+        for(int fi=0;fi<n;fi++)
+        {
+            int p=pieceOf[fi];pieceFaces[p].Add(fi);
+            if(!orientable[p])continue;
+            var face=faces[fi];int k=face.Length;bool rev=flip[fi]==true;
+            var p0=points[face[0]];
+            for(int j=1;j+1<k;j++)
+            {
+                var a=points[rev?face[(k-j)%k]:face[j]];
+                var b=points[rev?face[(k-j-1)%k]:face[j+1]];
+                volumes[p]+=(p0.X*(a.Y*b.Z-a.Z*b.Y)-p0.Y*(a.X*b.Z-a.Z*b.X)+p0.Z*(a.X*b.Y-a.Y*b.X))/6.0;
+            }
+        }
+        var fnorms=new Vector3d[n];var fareas=new double[n];
+        var totalArea=new double[pieces];
+        for(int fi=0;fi<n;fi++)
+        {
+            int p=pieceOf[fi];if(!orientable[p])continue;
+            bool rev=(flip[fi]==true)^(volumes[p]<0);
+            var face=faces[fi];int k=face.Length;
+            double nx=0,ny=0,nz=0;
+            for(int j=0;j<k;j++)
+            {
+                var a=points[rev?face[(k-j)%k]:face[j]];
+                var b=points[rev?face[(k-j-1)%k]:face[(j+1)%k]];
+                var c=Vector3d.Cross(a,b);nx+=c.X;ny+=c.Y;nz+=c.Z;
+            }
+            double len=Math.Sqrt(nx*nx+ny*ny+nz*nz);
+            double area=0.5*len;
+            fareas[fi]=area;totalArea[p]+=area;
+            fnorms[fi]=len>1e-12?new Vector3d(nx/len,ny/len,nz/len):default;
+        }
+        var pieceEdges=new List<(int F0,int F1)>[pieces];for(int p=0;p<pieces;p++)pieceEdges[p]=new();
+        foreach(var list in edgeUsers.Values)
+            if(list.Count==2&&pieceOf[list[0].Face]==pieceOf[list[1].Face])
+                pieceEdges[pieceOf[list[0].Face]].Add((list[0].Face,list[1].Face));
+
+        (double SideShare,double RimRatio) WedgeMetrics(int p,Vector3d axis)
+        {
+            double side=0;
+            foreach(int fi in pieceFaces[p])
+                if(Math.Abs(Vector3d.Dot(fnorms[fi],axis))<=0.15)side+=fareas[fi];
+            int rims=0,total=pieceEdges[p].Count;
+            foreach(var (f0,f1) in pieceEdges[p])
+            {
+                double d0=Vector3d.Dot(fnorms[f0],axis),d1=Vector3d.Dot(fnorms[f1],axis);
+                if(d0>0.15&&d1<-0.15||d1>0.15&&d0<-0.15)rims++;
+            }
+            return (totalArea[p]>1e-12?side/totalArea[p]:1.0,total>0?(double)rims/total:0.0);
+        }
+        Vector3d? BaseAxis(int p,Vector3d outwardHint)
+        {
+            int best=-1;double bestScore=1e-9;
+            foreach(int fi in pieceFaces[p])
+            {
+                double score=fareas[fi]*Math.Max(0.0,-Vector3d.Dot(fnorms[fi],outwardHint));
+                if(score>bestScore){bestScore=score;best=fi;}
+            }
+            return best>=0?Norm(new Vector3d(-fnorms[best].X,-fnorms[best].Y,-fnorms[best].Z)):null;
+        }
+
+        bool hasCentre=vehicleCentre is {} vc&&float.IsFinite(vc.X)&&float.IsFinite(vc.Y)&&float.IsFinite(vc.Z);
+        var vcD=hasCentre?V(vehicleCentre!.Value):default;
+        for(int p=0;p<pieces;p++)
+        {
+            if(!orientable[p]||totalArea[p]<=1e-12)continue;
+            Vector3d? axis=null;
+            var (sideFw,rimFw)=WedgeMetrics(p,fw);
+            if(rimFw>=0.20&&sideFw<0.20)axis=BaseAxis(p,fw)??fw;
+            if(axis==null&&hasCentre)
+            {
+                var pVerts=pieceFaces[p].SelectMany(fi=>faces[fi]).Distinct().ToArray();
+                if(pVerts.Length>0)
+                {
+                    var centroid=pVerts.Aggregate(default(Vector3d),(acc,vi)=>acc+points[vi])/pVerts.Length;
+                    var outVec=centroid-vcD;
+                    if(Vector3d.Dot(outVec,outVec)>1e-9)
+                    {
+                        var outward=Norm(outVec);
+                        if(BaseAxis(p,outward) is {} cand)
+                        {
+                            var (sideC,rimC)=WedgeMetrics(p,cand);
+                            if(rimC>=0.25&&sideC<0.15)axis=cand;
+                        }
+                    }
+                }
+            }
+            if(axis is not {} ax)continue;
+            double sMin=double.PositiveInfinity,sMax=double.NegativeInfinity;
+            foreach(int fi in pieceFaces[p])
+                foreach(int vi in faces[fi])
+                {
+                    double s=-Vector3d.Dot(points[vi],ax);
+                    if(s<sMin)sMin=s;if(s>sMax)sMax=s;
+                }
+            if(sMax-sMin>1e-6)
+            {
+                result[p]=new(ax,sMin,sMax);
+                report.BandWedgePieces++;
+            }
+        }
         return result;
     }
     private static Vector3d Norm(Vector3d a)=>a/Math.Sqrt(Vector3d.Dot(a,a));

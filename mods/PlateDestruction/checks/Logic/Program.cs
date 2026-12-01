@@ -1253,8 +1253,10 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
     var dHesh=BlastEffectFilter.Classify("hesh",false,0.35,3);
     var dHe=BlastEffectFilter.Classify("",false,0.35,3);
     var dOtherVisual=BlastEffectFilter.Classify("spark",true,0.35,3);
-    Check(dEra.SkipBlast&&dAphe.SkipBlast&&dOtherVisual.SkipBlast,
-        "0.8.2 BlastEffectFilter skips ERA/APHE/other non-HE visual effects");
+    Check(dEra.SkipBlast&&dOtherVisual.SkipBlast,
+        "0.8.2 BlastEffectFilter skips ERA and other non-HE visual effects");
+    Check(!dAphe.SkipBlast&&dAphe.DamageScale>=0.55&&dAphe.MaxNonDestructibleDents==2,
+        "1.1.5 BlastEffectFilter allows APHE internal blast dents/breaches (scaled, cap 2)");
     Check(!dHeat.SkipBlast&&Math.Abs(dHeat.DamageScale-0.35)<1e-9&&dHeat.MaxNonDestructibleDents==1,
         "0.8.2 BlastEffectFilter scales HEAT to 0.35 and caps to 1 non-destructible dent");
     Check(!dHeatOff.SkipBlast&&dHeatOff.DamageScale==0.0&&dHeatOff.MaxNonDestructibleDents==0,
@@ -1509,6 +1511,761 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
     double d350=BlastBreachMath.RealisticBlastDentDepthMm(dmg152,350.0,20.0,150.0,1.8,120.0,out _);
     Check(dThin>80.0&&d130>=12.0&&d130<=50.0&&d350>=5.0&&d350<=25.0&&d130>d350,
         $"1.0.1 RealisticBlastDentDepthMm: 20mm={dThin:F1}mm, 130mm={d130:F1}mm (<=50mm), 350mm={d350:F1}mm (<=25mm)");
+}
+
+// ---- 1.0.3: Kinetic & HEAT see-through penetration holes + cannon barrel channel holes ----
+{
+    // 1. PenetrationHoleMath: gate + energy/calibre scaling + exit widening + barrel wall clamp
+    Check(PenetrationHoleMath.ShouldPunchKineticHole(true,false,false,26,8.0)
+        &&PenetrationHoleMath.ShouldPunchKineticHole(true,false,false,5,0.2)
+        &&PenetrationHoleMath.ShouldPunchKineticHole(true,true,false,225,12.0)
+        &&!PenetrationHoleMath.ShouldPunchKineticHole(true,false,false,225,0.0)
+        &&!PenetrationHoleMath.ShouldPunchKineticHole(false,true,false,120,8.0)
+        &&!PenetrationHoleMath.ShouldPunchKineticHole(false,false,true,120,8.0),
+        "1.1.5 ShouldPunchKineticHole accepts penetrated hits (including glancing penetrations) and rejects zero-energy HE rays/ricochets/embedded");
+
+    double rHeat=PenetrationHoleMath.ComputeHoleRadiusM(6,0.4,80.0,false);
+    double rAuto=PenetrationHoleMath.ComputeHoleRadiusM(30,0.25,20.0,false);
+    double rApfsds=PenetrationHoleMath.ComputeHoleRadiusM(26,9.0,120.0,false);
+    double rAp120=PenetrationHoleMath.ComputeHoleRadiusM(120,10.0,100.0,false);
+    double rApfsdsExitThin=PenetrationHoleMath.ComputeHoleRadiusM(26,9.0,30.0,true);
+    double rApfsdsScaled=PenetrationHoleMath.ComputeHoleRadiusM(26,9.0,120.0,false,1.5);
+    Check(rHeat>=0.018&&rHeat<=0.032&&rAuto>=0.016&&rAuto<rApfsds&&rApfsds>=0.025&&rApfsds<=0.055&&rAp120>rApfsds&&rAp120<=0.14
+        &&rApfsdsExitThin>rApfsds&&rApfsdsScaled>rApfsds,
+        $"1.0.3 PenetrationHoleMath radii: HEAT={rHeat*1000:F1}mm, 30mm={rAuto*1000:F1}mm, APFSDS={rApfsds*1000:F1}mm (exit={rApfsdsExitThin*1000:F1}mm), 120mmAP={rAp120*1000:F1}mm");
+
+    Check(PenetrationHoleMath.ComputeSubdivCoreEdgeM(0.025,0.032)<=0.014&&PenetrationHoleMath.ComputeSubdivCoreEdgeM(0.025,0.032)>=0.008
+        &&Math.Abs(PenetrationHoleMath.BarrelWallThicknessMm(30,20)-25.0)<1e-6&&PenetrationHoleMath.BarrelWallThicknessMm(0,0,25.0)==25.0,
+        "1.0.3 ComputeSubdivCoreEdgeM resolves small holes cleanly and BarrelWallThicknessMm clamps safely");
+
+    // 2. HolePunch.PunchChannel on 60-deg oblique dual-skin armor + far wall 1.8m away: punches both skins aligned along shot ray, leaves far wall untouched
+    var obVerts=new List<V3>();
+    var obTris=new List<int>();
+    void AddPlane(float z,bool flip)
+    {
+        int b=obVerts.Count;
+        obVerts.Add(new V3(-0.6f,-0.6f,z));obVerts.Add(new V3(0.6f,-0.6f,z));
+        obVerts.Add(new V3(0.6f,0.6f,z));obVerts.Add(new V3(-0.6f,0.6f,z));
+        if(!flip){obTris.Add(b);obTris.Add(b+1);obTris.Add(b+2);obTris.Add(b);obTris.Add(b+2);obTris.Add(b+3);}
+        else{obTris.Add(b);obTris.Add(b+2);obTris.Add(b+1);obTris.Add(b);obTris.Add(b+3);obTris.Add(b+2);}
+    }
+    AddPlane(0.00f,false); // front outer skin
+    AddPlane(0.10f,true);  // front inner skin (100mm thick)
+    AddPlane(1.80f,false); // far rear wall (must NOT be touched by front entry punch)
+    var obMesh=new SubdivMesh(obVerts.ToArray(),null,null,null,null,null,new[]{obTris.ToArray()},null,null,null,0.15);
+    // 60-degree oblique shot in X-Z plane: dir = (sin 60, 0, cos 60) = (0.866, 0, 0.5)
+    var obDir=VM.Norm(new V3(0.8660254f,0f,0.5f),new V3(0,0,1));
+    var obEntry=new V3(0f,0f,0f);
+    double rCh=0.04;
+    var obMid=VM.Add(obEntry,VM.Mul(obDir,(0.26-0.05)*0.5));
+    int obAdded=LocalSubdiv.RefineGraded(obMesh,obMid,rCh*1.85,obDir,(0.26+0.05)*0.5+0.03,0.04,0.016,6,20000,PlateSide.Whole,null);
+    var obBroken=new HashSet<int>();
+    int obId=HoleMath.HoleIdBase+1;
+    int obPunched=HolePunch.PunchChannel(obMesh,obEntry,obDir,rCh,0.05,0.26,0.10,PlateSide.Whole,obId,obBroken,12345u,out _,out _);
+    obBroken.Add(obId);
+    int frontPunched=0,innerPunched=0,farPunched=0;
+    var st0=obMesh.SubTris[0];var sc0=obMesh.SubTriCell![0];
+    for(int ti=0;ti<st0.Count/3;ti++)
+    {
+        if(sc0[ti]!=obId)continue;
+        float zc=(obMesh.Basis[st0[ti*3]].Z+obMesh.Basis[st0[ti*3+1]].Z+obMesh.Basis[st0[ti*3+2]].Z)/3f;
+        if(zc<0.05f)frontPunched++;
+        else if(zc<0.5f)innerPunched++;
+        else farPunched++;
+    }
+    var obRim=RimCapBuilder.Build(obMesh,c=>obBroken.Contains(c),0.10);
+    Check(obAdded>0&&obPunched>0&&frontPunched>0&&innerPunched>0&&farPunched==0&&obRim!=null&&obRim.Tris.Count>0,
+        $"1.0.3 PunchChannel 60-deg oblique plate: front={frontPunched} inner={innerPunched} far={farPunched} rimTris={obRim?.Tris.Count ?? 0}");
+
+    // 3. HolePunch.PunchChannel through a hollow cylinder barrel mesh (outer R=0.08m, inner bore R=0.06m): pierces BOTH walls of cylinder!
+    var barVerts=new List<V3>();
+    var barTris=new List<int>();
+    const int Segs=24,Rings=12;
+    void AddTube(float rad,bool inward)
+    {
+        int baseV=barVerts.Count;
+        for(int ri=0;ri<=Rings;ri++)
+        {
+            float z=-0.6f+1.2f*ri/Rings;
+            for(int si=0;si<Segs;si++)
+            {
+                double ang=2.0*Math.PI*si/Segs;
+                barVerts.Add(new V3((float)(rad*Math.Cos(ang)),(float)(rad*Math.Sin(ang)),z));
+            }
+        }
+        for(int ri=0;ri<Rings;ri++)
+            for(int si=0;si<Segs;si++)
+            {
+                int sNext=(si+1)%Segs;
+                int v00=baseV+ri*Segs+si,v01=baseV+ri*Segs+sNext;
+                int v10=baseV+(ri+1)*Segs+si,v11=baseV+(ri+1)*Segs+sNext;
+                if(!inward){barTris.Add(v00);barTris.Add(v10);barTris.Add(v11);barTris.Add(v00);barTris.Add(v11);barTris.Add(v01);}
+                else{barTris.Add(v00);barTris.Add(v11);barTris.Add(v10);barTris.Add(v00);barTris.Add(v01);barTris.Add(v11);}
+            }
+    }
+    AddTube(0.08f,false);
+    AddTube(0.06f,true);
+    var barMesh=new SubdivMesh(barVerts.ToArray(),null,null,null,null,null,new[]{barTris.ToArray()},null,null,null,0.08);
+    var barDir=new V3(1,0,0); // perpendicular shot across barrel along +X from x=-0.08 to x=+0.08
+    var barEntry=new V3(-0.08f,0f,0f);
+    double barR=0.032;
+    LocalSubdiv.RefineGraded(barMesh,new V3(0,0,0),barR*1.85,barDir,0.16,0.03,0.012,5,20000,PlateSide.Whole,null);
+    var barBroken=new HashSet<int>();
+    int barId=HoleMath.HoleIdBase+2;
+    int barPunched=HolePunch.PunchChannel(barMesh,barEntry,barDir,barR,0.05,0.22,0.12,PlateSide.Whole,barId,barBroken,54321u,out int barRem,out int barTot);
+    barBroken.Add(barId);
+    int leftWall=0,rightWall=0;
+    var bst=barMesh.SubTris[0];var bsc=barMesh.SubTriCell![0];
+    for(int ti=0;ti<bst.Count/3;ti++)
+    {
+        if(bsc[ti]!=barId)continue;
+        float xc=(barMesh.Basis[bst[ti*3]].X+barMesh.Basis[bst[ti*3+1]].X+barMesh.Basis[bst[ti*3+2]].X)/3f;
+        if(xc<0f)leftWall++;else rightWall++;
+    }
+    var barRim=RimCapBuilder.Build(barMesh,c=>barBroken.Contains(c),0.02);
+    Check(barPunched>0&&leftWall>0&&rightWall>0&&barRem>barTot/2&&barRim!=null&&barRim.Tris.Count>0,
+        $"1.0.3 Hollow barrel PunchChannel: leftWall={leftWall} rightWall={rightWall} rem={barRem}/{barTot} rimTris={barRim?.Tris.Count ?? 0}");
+
+    // 4. 1.0.4 SnapBoundaryToCircle + ChannelTunnelBuilder flush ends + coarse 2.8m Solid block punch with 10 passes
+    var sb2Verts=new V3[]{
+        new(-1.4f,-0.4f,0.00f),new(1.4f,-0.4f,0.00f),new(1.4f,0.4f,0.00f),new(-1.4f,0.4f,0.00f), // giant 2.8m front skin
+        new(-1.4f,-0.4f,0.45f),new(1.4f,-0.4f,0.45f),new(1.4f,0.4f,0.45f),new(-1.4f,0.4f,0.45f)  // 450mm thick Solid block back skin
+    };
+    var sb2Tris=new int[]{0,1,2, 0,2,3, 4,6,5, 4,7,6};
+    var sb2Mesh=new SubdivMesh(sb2Verts,null,null,null,null,null,new[]{sb2Tris},null,null,null,0.15);
+    var sb2Dir=new V3(0,0,1);
+    double sb2R=0.028;
+    int sb2Added=LocalSubdiv.RefineGraded(sb2Mesh,new V3(0,0,0.23f),sb2R*1.90,sb2Dir,0.32,0.04,0.012,10,20000,PlateSide.Whole,null);
+    var sb2Broken=new HashSet<int>();
+    int sb2Id=HoleMath.HoleIdBase+10;
+    int sb2Punched=HolePunch.PunchChannel(sb2Mesh,new V3(0,0,0),sb2Dir,sb2R,0.05,0.52,0.0,PlateSide.Whole,sb2Id,sb2Broken,777u,out _,out _);
+    sb2Broken.Add(sb2Id);
+    var sb2Moved=new List<int>();
+    int sb2Snapped=HolePunch.SnapBoundaryToCircle(sb2Mesh,new V3(0,0,0),sb2Dir,sb2R,0.0,sb2Id,sb2Broken,777u,0.025,sb2Moved);
+    // Check that snapped boundary vertices sit flush on z=0 or z=0.45 AND near radius 0.028m
+    double maxZErr=0,maxRErr=0;
+    foreach(int vi in sb2Moved)
+    {
+        var pos=sb2Mesh.Position(vi);
+        double ze=Math.Min(Math.Abs(pos.Z-0.0),Math.Abs(pos.Z-0.45));
+        double re=Math.Abs(Math.Sqrt(pos.X*pos.X+pos.Y*pos.Y)-sb2R);
+        if(ze>maxZErr)maxZErr=ze;
+        if(re>maxRErr)maxRErr=re;
+    }
+    var tunSpec=new ChannelTunnelSpec(new V3(0,0,0),new V3(0,0,0.45f),sb2Dir,new V3(0,0,1),new V3(0,0,1),sb2R,0.0,777u);
+    var tunData=ChannelTunnelBuilder.Build(new[]{tunSpec},sb2Mesh,24);
+    double tunMinZ=double.MaxValue,tunMaxZ=double.MinValue;
+    if(tunData!=null)foreach(var v in tunData.Verts){if(v.Z<tunMinZ)tunMinZ=v.Z;if(v.Z>tunMaxZ)tunMaxZ=v.Z;}
+    Check(sb2Added>0&&sb2Punched>10&&sb2Snapped>10&&maxZErr<1e-4&&maxRErr<0.002&&tunData!=null&&tunData.Tris.Count==432&&Math.Abs(tunMinZ)<1e-4&&Math.Abs(tunMaxZ-0.45)<1e-4,
+        $"1.0.4 Coarse 2.8m Solid block round punch + flush tunnel: punched={sb2Punched} snapped={sb2Snapped} maxZErr={maxZErr:F5}m maxRErr={maxRErr:F4}m tunTris={tunData?.Tris.Count/3 ?? 0} z=[{tunMinZ:F3},{tunMaxZ:F3}]");
+}
+
+// ---- 1.0.5: Splash crowns, 3-band rough tunnels, open 3D molten-glow & scorch rings, cooling curve ----
+{
+    // 1. Classification, ragged amps, crown sizing, and 2*pi periodicity
+    var kHeat=PenetrationHoleMath.ClassifyHole(8,1.2,false);
+    var kSmall=PenetrationHoleMath.ClassifyHole(25,0.45,false);
+    var kApfsds=PenetrationHoleMath.ClassifyHole(28,8.5,false);
+    var kHeavy=PenetrationHoleMath.ClassifyHole(120,9.5,false);
+    var kExit=PenetrationHoleMath.ClassifyHole(28,8.5,true);
+    double aHeat=PenetrationHoleMath.ComputeRaggedAmp(kHeat);
+    double aSmall=PenetrationHoleMath.ComputeRaggedAmp(kSmall);
+    double aApfsds=PenetrationHoleMath.ComputeRaggedAmp(kApfsds);
+    double aHeavy=PenetrationHoleMath.ComputeRaggedAmp(kHeavy);
+    double aExit=PenetrationHoleMath.ComputeRaggedAmp(kExit);
+    var crHeat=PenetrationHoleMath.ComputeSplashCrown(kHeat,1.2,0.025,80.0,101u);
+    var crSmall=PenetrationHoleMath.ComputeSplashCrown(kSmall,0.45,0.020,20.0,102u);
+    var crApfsds=PenetrationHoleMath.ComputeSplashCrown(kApfsds,8.5,0.036,300.0,103u);
+    var crExit=PenetrationHoleMath.ComputeSplashCrown(kExit,8.5,0.044,300.0,104u);
+    Check(kHeat==PenetrationHoleKind.HeatJet&&kSmall==PenetrationHoleKind.SmallKinetic&&kApfsds==PenetrationHoleKind.LargeApfsds
+        &&kHeavy==PenetrationHoleKind.HeavyAp&&kExit==PenetrationHoleKind.ExitBlowout
+        &&Math.Abs(aSmall-0.06)<1e-9&&Math.Abs(aHeat-0.09)<1e-9&&Math.Abs(aApfsds-0.11)<1e-9&&Math.Abs(aHeavy-0.14)<1e-9&&Math.Abs(aExit-0.20)<1e-9
+        &&crSmall.CrownHeightM>=0.003&&crSmall.CrownHeightM<=0.006
+        &&crHeat.CrownHeightM>=0.008&&crHeat.CrownHeightM<=0.015&&crHeat.ScorchDipM>0.002
+        &&crApfsds.CrownHeightM>=0.014&&crApfsds.CrownHeightM<=0.028&&crApfsds.Lobes>=5&&crApfsds.Lobes<=8
+        &&crExit.CrownHeightM>=0.018&&crExit.CrownHeightM<=0.038,
+        $"1.0.5 Hole classification & crowns: small={crSmall.CrownHeightM*1000:F1}mm HEAT={crHeat.CrownHeightM*1000:F1}mm APFSDS={crApfsds.CrownHeightM*1000:F1}mm exit={crExit.CrownHeightM*1000:F1}mm");
+
+    double r0=PenetrationHoleMath.RaggedChannelRadius(0.036,0.11,0.0,777u);
+    double r2pi=PenetrationHoleMath.RaggedChannelRadius(0.036,0.11,2.0*Math.PI,777u);
+    double rMin=double.MaxValue,rMax=double.MinValue;
+    for(int ai=0;ai<64;ai++){double rv=PenetrationHoleMath.RaggedChannelRadius(0.036,0.11,2.0*Math.PI*ai/64.0,777u);rMin=Math.Min(rMin,rv);rMax=Math.Max(rMax,rv);}
+    Check(Math.Abs(r0-r2pi)<1e-9&&rMax>rMin*1.08&&rMin>=0.036*0.70-1e-9&&rMax<=0.036*1.38+1e-9,
+        $"1.0.5 RaggedChannelRadius 2*pi periodic seam={Math.Abs(r0-r2pi):E2}m span=[{rMin*1000:F1},{rMax*1000:F1}]mm");
+
+    // 2. Splash crown deformation on 450mm Solid block (normal entry + exit crown) & 60-deg oblique entry asymmetry
+    var crV=new V3[]{
+        new(-0.8f,-0.8f,0.00f),new(0.8f,-0.8f,0.00f),new(0.8f,0.8f,0.00f),new(-0.8f,0.8f,0.00f),
+        new(-0.8f,-0.8f,0.45f),new(0.8f,-0.8f,0.45f),new(0.8f,0.8f,0.45f),new(-0.8f,0.8f,0.45f)
+    };
+    var crT=new int[]{0,1,2, 0,2,3, 4,6,5, 4,7,6};
+    var crMesh=new SubdivMesh(crV,null,null,null,null,null,new[]{crT},null,null,null,0.20);
+    var crDir=new V3(0,0,1);
+    double crR=0.036;
+    LocalSubdiv.RefineGraded(crMesh,new V3(0,0,0.225f),crR*2.55,crDir,0.32,0.04,0.013,10,20000,PlateSide.Whole,null);
+    var crBroken=new HashSet<int>();
+    int crId=HoleMath.HoleIdBase+50;
+    int crPunched=HolePunch.PunchChannel(crMesh,new V3(0,0,0),crDir,crR,0.05,0.52,aApfsds,PlateSide.Whole,crId,crBroken,crApfsds.Seed,out _,out _);
+    crBroken.Add(crId);
+    var crMoved=new List<int>();
+    HolePunch.SnapBoundaryToCircle(crMesh,new V3(0,0,0),crDir,crR,aApfsds,crId,crBroken,crApfsds.Seed,0.025,crMoved);
+    int crEntryMoved=HolePunch.ApplySplashCrown(crMesh,new V3(0,0,0),crDir,new V3(0,0,-1),crR,aApfsds,crApfsds,0.045,PlateSide.Whole,crBroken,crMoved);
+    int crExitMoved=HolePunch.ApplySplashCrown(crMesh,new V3(0,0,0.45f),crDir,new V3(0,0,1),crR,aApfsds,crExit,0.045,PlateSide.Whole,crBroken,crMoved);
+    double maxEntryLift=0,maxExitLift=0;
+    for(int i=0;i<crMesh.Basis.Count;i++)
+    {
+        if(Math.Abs(crMesh.Basis[i].Z)<0.01f)maxEntryLift=Math.Max(maxEntryLift,-crMesh.Disp[i].Z);
+        if(Math.Abs(crMesh.Basis[i].Z-0.45f)<0.01f)maxExitLift=Math.Max(maxExitLift,crMesh.Disp[i].Z);
+    }
+    Check(crPunched>10&&crEntryMoved>15&&crExitMoved>15&&maxEntryLift>0.010&&maxExitLift>0.014,
+        $"1.0.5 SplashCrown entry & exit petals on 450mm block: entryMoved={crEntryMoved} (lift={maxEntryLift*1000:F1}mm), exitMoved={crExitMoved} (lift={maxExitLift*1000:F1}mm)");
+
+    // 3. 3-band rough tunnel seamlessly joined to entry & exit crowns (gap < 1.0mm)
+    var tun5Spec=new ChannelTunnelSpec(new V3(0,0,0),new V3(0,0,0.45f),crDir,new V3(0,0,1),new V3(0,0,1),crR,aApfsds,crApfsds.Seed,crApfsds,crExit,aApfsds*0.55);
+    var tun5Data=ChannelTunnelBuilder.Build(new[]{tun5Spec},crMesh,24);
+    double minMidR=double.MaxValue,maxMidR=0,maxJoinErr=0;
+    if(tun5Data!=null)
+    {
+        for(int vi=0;vi<tun5Data.Verts.Count;vi++)
+        {
+            var pv=tun5Data.Verts[vi];
+            double pr=Math.Sqrt(pv.X*pv.X+pv.Y*pv.Y);
+            if(pv.Z>0.05&&pv.Z<0.40){minMidR=Math.Min(minMidR,pr);maxMidR=Math.Max(maxMidR,pr);}
+        }
+        // Check entry ring (band 0 top edge vertices: indices 0, 4, 8, ... = every 4th vert in first 24 quads) against expected crown lift
+        for(int si=0;si<24;si++)
+        {
+            var pv=tun5Data.Verts[si*4];
+            double ang=Math.Atan2(pv.Y,pv.X);
+            double rEff=PenetrationHoleMath.RaggedChannelRadius(crR,aApfsds,ang,crApfsds.Seed);
+            double expLift=PenetrationHoleMath.EvalSplashCrown(crApfsds,1.0,ang,0.0,0.0,out double expFlare);
+            double rExp=rEff+expFlare;
+            double zExp=-expLift*0.78-expLift*0.22; // liftDir = (-0.78 - 0.22) in -Z? Wait: Norm((0,0,-0.78)+(0,0,-0.22))=(0,0,-1)
+            double err=Math.Sqrt(Math.Pow(Math.Sqrt(pv.X*pv.X+pv.Y*pv.Y)-rExp,2)+Math.Pow(pv.Z-zExp,2));
+            if(err>maxJoinErr)maxJoinErr=err;
+        }
+    }
+    Check(tun5Data!=null&&tun5Data.Tris.Count==432&&maxMidR>minMidR*1.03&&maxJoinErr<0.001,
+        $"1.0.5 3-band rough tunnel: tris={tun5Data?.Tris.Count/3 ?? 0}, midR=[{minMidR*1000:F1},{maxMidR*1000:F1}]mm, crownJoinErr={maxJoinErr*1000:F3}mm");
+
+    // 4. Oblique 60-deg impact crown asymmetry (downrange +X higher than uprange -X)
+    var ob5Mesh=new SubdivMesh(crV,null,null,null,null,null,new[]{crT},null,null,null,0.20);
+    var ob5Dir=VM.Norm(new V3(0.8660254f,0f,0.5f),crDir);
+    LocalSubdiv.RefineGraded(ob5Mesh,new V3(0,0,0),crR*2.8,ob5Dir,0.30,0.04,0.013,8,20000,PlateSide.Whole,null);
+    var ob5Brk=new HashSet<int>();
+    int ob5Id=HoleMath.HoleIdBase+51;
+    HolePunch.PunchChannel(ob5Mesh,new V3(0,0,0),ob5Dir,crR,0.05,0.25,aApfsds,PlateSide.Whole,ob5Id,ob5Brk,103u,out _,out _);
+    ob5Brk.Add(ob5Id);
+    HolePunch.SnapBoundaryToCircle(ob5Mesh,new V3(0,0,0),ob5Dir,crR,aApfsds,ob5Id,ob5Brk,103u,0.025);
+    HolePunch.ApplySplashCrown(ob5Mesh,new V3(0,0,0),ob5Dir,new V3(0,0,-1),crR,aApfsds,crApfsds,0.045,PlateSide.Whole,ob5Brk);
+    double downMaxLift=0,upMaxLift=0;
+    for(int i=0;i<ob5Mesh.Basis.Count;i++)
+    {
+        if(Math.Abs(ob5Mesh.Basis[i].Z)>0.01f)continue;
+        double lift=-ob5Mesh.Disp[i].Z;
+        if(ob5Mesh.Basis[i].X>0.015f)downMaxLift=Math.Max(downMaxLift,lift);
+        else if(ob5Mesh.Basis[i].X<-0.015f)upMaxLift=Math.Max(upMaxLift,lift);
+    }
+    Check(downMaxLift>upMaxLift*1.12,
+        $"1.0.5 Oblique 60-deg splash crown: downrange lift={downMaxLift*1000:F1}mm > uprange={upMaxLift*1000:F1}mm");
+
+    // 5. Open 3D glow & scorch rings (never block center, sit proud of splash crown) + cooling curve
+    var gMesh=GlowRingMeshBuilder.BuildGlowRing(new V3(0,0,0),crDir,new V3(0,0,-1),crR,aHeat,crHeat,PenetrationGlowMath.GlowOuterMult(kHeat),0.0028);
+    var sMesh=GlowRingMeshBuilder.BuildScorchRing(new V3(0,0,0),crDir,new V3(0,0,-1),crR,aHeat,crHeat,PenetrationGlowMath.ScorchOuterMult(kHeat),0.0028);
+    double minGlowRatio=double.MaxValue,minScorchRatio=double.MaxValue;
+    bool glowAboveCrown=true,scorchAboveCrown=true;
+    for(int i=0;i<gMesh.Verts.Length;i++)
+    {
+        var pv=gMesh.Verts[i];
+        double ang=Math.Atan2(pv.Y,pv.X);
+        double rEff=PenetrationHoleMath.RaggedChannelRadius(crR,aHeat,ang,crHeat.Seed);
+        double perp=Math.Sqrt(pv.X*pv.X+pv.Y*pv.Y);
+        minGlowRatio=Math.Min(minGlowRatio,perp/rEff);
+        if(gMesh.UV[i].Y!=0.12f)
+        {
+            double expLift=PenetrationHoleMath.EvalSplashCrown(crHeat,Math.Max(1.0,perp/rEff),ang,0.0,0.0,out _);
+            if(-pv.Z<expLift+0.001)glowAboveCrown=false;
+        }
+    }
+    for(int i=0;i<sMesh.Verts.Length;i++)
+    {
+        var pv=sMesh.Verts[i];
+        double ang=Math.Atan2(pv.Y,pv.X);
+        double rEff=PenetrationHoleMath.RaggedChannelRadius(crR,aHeat,ang,crHeat.Seed);
+        double perp=Math.Sqrt(pv.X*pv.X+pv.Y*pv.Y);
+        minScorchRatio=Math.Min(minScorchRatio,perp/rEff);
+        double expLift=PenetrationHoleMath.EvalSplashCrown(crHeat,Math.Max(1.0,perp/rEff),ang,0.0,0.0,out _);
+        if(-pv.Z<expLift+0.0005)scorchAboveCrown=false;
+    }
+    double h0=PenetrationGlowMath.CoolingHeat(0.0,38.0);
+    double hMid=PenetrationGlowMath.CoolingHeat(19.0,38.0);
+    double hEnd=PenetrationGlowMath.CoolingHeat(38.0,38.0);
+    var cHot=PenetrationGlowMath.EvalGlowColor(h0,1.25);
+    var cMid=PenetrationGlowMath.EvalGlowColor(hMid,1.25);
+    var cCold=PenetrationGlowMath.EvalGlowColor(hEnd,1.25);
+    Check(minGlowRatio>=0.96&&minScorchRatio>=1.02&&glowAboveCrown&&scorchAboveCrown
+        &&Math.Abs(h0-1.0)<1e-6&&hMid>0.2&&hMid<0.4&&hEnd==0.0
+        &&cHot.R>2.0&&cHot.R>cHot.G&&cHot.G>cHot.B&&cMid.R<cHot.R&&cCold.R<0.1&&cCold.A>0.3,
+        $"1.0.5 Open glow/scorch rings & cooling: minGlowU={minGlowRatio:F2} minScorchU={minScorchRatio:F2} hotR={cHot.R:F1}->midR={cMid.R:F1}->coldR={cCold.R:F2}");
+}
+
+// ---- 1.0.6: 78-deg steep-oblique 450mm [Solid block] dual-face punch, oblique snap, BuildDarkBoreMesh & flush glow ring ----
+{
+    double cos20=Math.Cos(20.0*Math.PI/180.0),cos78=Math.Cos(78.0*Math.PI/180.0);
+    double amp20=PenetrationHoleMath.ObliqueRaggedAmp(0.11,cos20);
+    double amp78=PenetrationHoleMath.ObliqueRaggedAmp(0.11,cos78);
+    double slack78=PenetrationHoleMath.ObliqueChannelSlackM(0.028,cos78);
+    double crownSc20=PenetrationHoleMath.ObliqueCrownScale(cos20);
+    double crownSc78=PenetrationHoleMath.ObliqueCrownScale(cos78);
+    Check(Math.Abs(amp20-0.11)<1e-9&&amp78<0.045&&amp78>=0.025&&slack78>=0.18&&Math.Abs(crownSc20-1.0)<1e-9&&crownSc78>=0.45&&crownSc78<0.80,
+        $"1.0.6 Oblique scaling: amp20={amp20:F3} amp78={amp78:F3} slack78={slack78:F3}m crownSc78={crownSc78:F2}");
+
+    // 4-skin 450mm [Solid block] (front 0/4mm, back 446/450mm) hit at 78 deg slope
+    var sb6V=new V3[]{
+        new(-1.4f,-0.6f,0.000f),new(2.8f,-0.6f,0.000f),new(2.8f,0.6f,0.000f),new(-1.4f,0.6f,0.000f),
+        new(-1.4f,-0.6f,0.004f),new(2.8f,-0.6f,0.004f),new(2.8f,0.6f,0.004f),new(-1.4f,0.6f,0.004f),
+        new(-1.4f,-0.6f,0.446f),new(2.8f,-0.6f,0.446f),new(2.8f,0.6f,0.446f),new(-1.4f,0.6f,0.446f),
+        new(-1.4f,-0.6f,0.450f),new(2.8f,-0.6f,0.450f),new(2.8f,0.6f,0.450f),new(-1.4f,0.6f,0.450f)
+    };
+    var sb6T=new int[]{
+        0,1,2, 0,2,3,
+        4,6,5, 4,7,6,
+        8,9,10, 8,10,11,
+        12,14,13, 12,15,14
+    };
+    var sb6Mesh=new SubdivMesh(sb6V,null,null,null,null,null,new[]{sb6T},null,null,null,0.20);
+    double sin78=Math.Sin(78.0*Math.PI/180.0);
+    var dir78=VM.Norm(new V3((float)sin78,0f,(float)cos78),new V3(0,0,1));
+    double r78=0.028;
+    double span78=0.450/cos78;
+    var entry78=new V3(0f,0f,0f);
+    var exit78=VM.Add(entry78,VM.Mul(dir78,span78));
+    var cr78Out=PenetrationHoleMath.ComputeSplashCrown(PenetrationHoleKind.LargeApfsds,10.0,r78,450.0,601u).Scaled(crownSc78);
+    var cr78In=PenetrationHoleMath.ComputeSplashCrown(PenetrationHoleKind.ExitBlowout,7.5,r78,450.0,602u).Scaled(crownSc78);
+    double stLen=Math.Min(r78*(sin78/cos78)*1.15,r78*5.5);
+    var stDir=new V3(1,0,0);
+    LocalSubdiv.RefineGraded(sb6Mesh,entry78,r78*2.55,new V3(0,0,1),0.045,0.045,0.012,10,20000,PlateSide.Whole,null,stDir,stLen);
+    LocalSubdiv.RefineGraded(sb6Mesh,exit78,r78*2.55,new V3(0,0,1),0.045,0.045,0.012,10,20000,PlateSide.Whole,null,stDir,stLen);
+
+    var brk6=new HashSet<int>();
+    int id6=HoleMath.HoleIdBase+60;
+    int punched6=HolePunch.PunchChannel(sb6Mesh,entry78,dir78,r78,slack78,span78+slack78,amp78,PlateSide.Whole,id6,brk6,601u,out _,out _);
+    brk6.Add(id6);
+    int sFrontOut=0,sFrontIn=0,sBackIn=0,sBackOut=0;
+    bool hasUprange=false,hasDownrange=false;
+    var st6=sb6Mesh.SubTris[0];var sc6=sb6Mesh.SubTriCell![0];
+    for(int ti=0;ti<st6.Count/3;ti++)
+    {
+        if(sc6[ti]!=id6)continue;
+        var c=(sb6Mesh.Basis[st6[ti*3]].Z+sb6Mesh.Basis[st6[ti*3+1]].Z+sb6Mesh.Basis[st6[ti*3+2]].Z)/3f;
+        var cx=(sb6Mesh.Basis[st6[ti*3]].X+sb6Mesh.Basis[st6[ti*3+1]].X+sb6Mesh.Basis[st6[ti*3+2]].X)/3f;
+        if(c<0.002f){sFrontOut++;if(cx<-0.05f)hasUprange=true;if(cx>0.05f)hasDownrange=true;}
+        else if(c<0.02f)sFrontIn++;
+        else if(c<0.448f)sBackIn++;
+        else sBackOut++;
+    }
+    var mv6=new List<int>();
+    int snap6=HolePunch.SnapBoundaryToCircle(sb6Mesh,entry78,dir78,r78,amp78,id6,brk6,601u,r78*0.85/Math.Max(0.22,cos78),mv6);
+    double maxPlaneDrift6=0;
+    foreach(int vi in mv6)
+    {
+        double z=sb6Mesh.Position(vi).Z;
+        double dz=Math.Min(Math.Min(Math.Abs(z-0.0),Math.Abs(z-0.004)),Math.Min(Math.Abs(z-0.446),Math.Abs(z-0.450)));
+        if(dz>maxPlaneDrift6)maxPlaneDrift6=dz;
+    }
+    HolePunch.ApplySplashCrown(sb6Mesh,entry78,dir78,new V3(0,0,-1),r78,amp78,cr78Out,0.045,PlateSide.Whole,brk6,mv6);
+    HolePunch.ApplySplashCrown(sb6Mesh,exit78,dir78,new V3(0,0,1),r78,amp78,cr78In,0.045,PlateSide.Whole,brk6,mv6);
+
+    var boreSpec=new ChannelTunnelSpec(entry78,exit78,dir78,new V3(0,0,1),new V3(0,0,1),r78,amp78,601u,cr78Out,cr78In,0.025);
+    var boreMesh=ChannelTunnelBuilder.BuildDarkBoreMesh(boreSpec,28);
+    double boreMinZ=double.MaxValue,boreMaxZ=double.MinValue,boreMinV=double.MaxValue,boreMaxV=double.MinValue;
+    if(boreMesh!=null)
+    {
+        for(int i=0;i<boreMesh.Verts.Length;i++)
+        {
+            boreMinZ=Math.Min(boreMinZ,boreMesh.Verts[i].Z);
+            boreMaxZ=Math.Max(boreMaxZ,boreMesh.Verts[i].Z);
+            boreMinV=Math.Min(boreMinV,boreMesh.UV[i].Y);
+            boreMaxV=Math.Max(boreMaxV,boreMesh.UV[i].Y);
+        }
+    }
+    var g78=GlowRingMeshBuilder.BuildGlowRing(entry78,dir78,new V3(0,0,-1),r78,amp78,cr78Out,1.45,0.0028,28);
+    double maxGlowZ78=0;
+    for(int i=0;i<g78.Verts.Length;i++)maxGlowZ78=Math.Max(maxGlowZ78,Math.Abs(g78.Verts[i].Z));
+
+    Check(punched6>20&&sFrontOut>0&&sFrontIn>0&&sBackIn>0&&sBackOut>0&&hasUprange&&hasDownrange
+        &&snap6>10&&maxPlaneDrift6<1e-4
+        &&boreMesh!=null&&boreMesh.Tris.Length==3*28*6&&boreMinZ<0.01&&boreMaxZ>0.44&&Math.Abs(boreMinV)<1e-6&&Math.Abs(boreMaxV-1.0)<1e-6
+        &&maxGlowZ78<0.035,
+        $"1.0.6 78-deg 450mm Solid block: skins=[{sFrontOut},{sFrontIn},{sBackIn},{sBackOut}] snap={snap6} drift={maxPlaneDrift6:F5}m boreZ=[{boreMinZ:F3},{boreMaxZ:F3}] glowMaxZ={maxGlowZ78:F4}m");
+}
+
+// ---- 1.0.7: RunningGearMath (roadwheels, sprockets, idlers, rollers, arms, track snap) ----
+{
+    double sRl=RunningGearMath.WheelStrength(80.0,RunningGearRole.Roller,0.18);
+    double sRw=RunningGearMath.WheelStrength(80.0,RunningGearRole.Roadwheel,0.33);
+    double sId=RunningGearMath.WheelStrength(80.0,RunningGearRole.Idler,0.33);
+    double sSp=RunningGearMath.WheelStrength(80.0,RunningGearRole.Sprocket,0.33);
+    double sArm=RunningGearMath.ArmShearStrength(sRw);
+    Check(sRl<sRw&&sRw<sId&&sId<sSp&&sArm>sRw,
+        $"1.0.7 RunningGear strength order: roller={sRl:F1} < roadwheel={sRw:F1} < idler={sId:F1} < sprocket={sSp:F1} < arm={sArm:F1}");
+
+    double sSmall=RunningGearMath.WheelStrength(80.0,RunningGearRole.Roadwheel,0.20);
+    double sBig=RunningGearMath.WheelStrength(80.0,RunningGearRole.Roadwheel,0.50);
+    Check(sSmall>=55.0&&sSmall<sRw&&sRw<sBig&&sBig<=110.0,
+        $"1.0.7 RunningGear size scaling: r0.20={sSmall:F1} < r0.33={sRw:F1} < r0.50={sBig:F1}");
+
+    // Blast scenarios across 6 T-80 roadwheels spaced 0.70m apart, hitting wheel index 2 (x = 1.40m)
+    double[] wx=new[]{0.0,0.70,1.40,2.10,2.80,3.50};
+    (int broken, int arms) SimBlast(double calMm,double heatScale=1.0)
+    {
+        int b=0,a=0;
+        double effBase=190.0*heatScale;
+        for(int i=0;i<wx.Length;i++)
+        {
+            double effD=RunningGearMath.EffectiveBlastDistance(Math.Abs(wx[i]-1.40),0.33);
+            double dmg=RunningGearMath.WheelBlastDamage(effBase,calMm,effD,0.50,20.0);
+            if(dmg>=sRw)b++;
+            if(dmg>=sArm)a++;
+        }
+        return (b,a);
+    }
+    var r30=SimBlast(30.0);
+    var r75=SimBlast(75.0);
+    var r120=SimBlast(120.0);
+    var r152=SimBlast(152.0);
+    var r120Heat=SimBlast(120.0,0.35);
+    Check(r30.broken==0&&r75.broken==1&&r120.broken>=2&&r120.broken<=3&&r120.arms>=1
+        &&r152.broken>=3&&r152.broken<=5&&r152.arms>=3&&r120Heat.broken==1,
+        $"1.0.7 RunningGear blast: 30mm={r30.broken}, 75mm={r75.broken}, 120mm={r120.broken}(arms={r120.arms}), 152mm={r152.broken}(arms={r152.arms}), 120HEAT={r120Heat.broken}");
+
+    double k20=RunningGearMath.KineticWheelDamage(0.08,20);
+    double k105=RunningGearMath.KineticWheelDamage(6.0,105);
+    double k120=RunningGearMath.KineticWheelDamage(10.0,120);
+    Check(k20<sRw&&k105>=sRw&&k120>=sSp,
+        $"1.0.7 RunningGear kinetic: 20mm={k20:F1} < rw={sRw:F1}, 105mm={k105:F1} >= rw, 120mm={k120:F1} >= sp={sSp:F1}");
+
+    Check(!RunningGearMath.ShouldBreakTrack(false,false,0)
+        &&!RunningGearMath.ShouldBreakTrack(false,false,1)
+        &&RunningGearMath.ShouldBreakTrack(false,false,2)
+        &&RunningGearMath.ShouldBreakTrack(true,false,0)
+        &&RunningGearMath.ShouldBreakTrack(false,true,0),
+        "1.0.7 ShouldBreakTrack thresholds verified");
+}
+
+// ---- 1.0.8: TrackStrength, direct track blast break & ShiftBeltRestHeight ----
+{
+    double tStr=RunningGearMath.TrackStrength(80.0);
+    double tMin=RunningGearMath.TrackStrength(10.0);
+    double tMax=RunningGearMath.TrackStrength(500.0);
+    double d75=RunningGearMath.WheelBlastDamage(190.0,75.0,0.0,0.50,20.0);
+    double d120=RunningGearMath.WheelBlastDamage(190.0,120.0,0.0,0.50,20.0);
+    Check(Math.Abs(tStr-132.0)<1e-6&&tMin==30.0&&tMax==700.0
+        &&!RunningGearMath.ShouldBreakTrack(false,false,0,d75,tStr)
+        &&RunningGearMath.ShouldBreakTrack(false,false,0,d120,tStr),
+        $"1.0.8 TrackStrength & direct blast snap: tStr={tStr:F1}, 75mm={d75:F1} (<tStr), 120mm={d120:F1} (>=tStr)");
+
+    float negA=RunningGearMath.ShiftBeltRestHeight(-0.75f,-0.80f,0.28f);
+    float negClamp=RunningGearMath.ShiftBeltRestHeight(-0.10f,-0.30f,0.28f);
+    float posA=RunningGearMath.ShiftBeltRestHeight(0.75f,-0.80f,0.28f);
+    float posClamp=RunningGearMath.ShiftBeltRestHeight(0.10f,-0.30f,0.28f);
+    Check(Math.Abs(negA-(-0.47f))<1e-4f&&Math.Abs(negClamp-(-0.02f))<1e-4f
+        &&Math.Abs(posA-0.47f)<1e-4f&&Math.Abs(posClamp-0.02f)<1e-4f,
+        $"1.0.8 ShiftBeltRestHeight: neg={negA:F2} negClamp={negClamp:F2} pos={posA:F2} posClamp={posClamp:F2}");
+}
+
+// ---- 1.0.9: Progressive TNT-scaled DestructionFactor slider, mega-HE hole sizing & through-breach residual ----
+{
+    double tnt50=BlastBreachMath.TntEquivalent(50.0,true,6.0);
+    double tnt100=BlastBreachMath.TntEquivalent(100.0,true,40.0);
+    double tnt155=BlastBreachMath.TntEquivalent(155.0,true,149.0);
+    double tnt250=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    double tntFallback=BlastBreachMath.TntEquivalent(250.0,false,0.0);
+    Check(tnt50<tnt100&&Math.Abs(tnt100-1.0)<1e-6&&tnt155>3.5&&Math.Abs(tnt250-12.5)<1e-6&&tntFallback>10.0,
+        $"1.0.9 TntEquivalent: 50={tnt50:F2} 100={tnt100:F2} 155={tnt155:F2} 250={tnt250:F2} fb={tntFallback:F2}");
+
+    double id155=BlastBreachMath.DestructionScale(1.0,tnt155);
+    double s50=BlastBreachMath.DestructionScale(2.0,tnt50);
+    double s155=BlastBreachMath.DestructionScale(2.0,tnt155);
+    double s250=BlastBreachMath.DestructionScale(2.0,tnt250);
+    double rDown=BlastBreachMath.DestructionScale(0.5,tnt250);
+    Check(Math.Abs(id155-1.0)<1e-9&&s50<1.12&&s155>1.8&&s250>s155&&s250>2.8&&rDown<0.6,
+        $"1.0.9 DestructionScale: id={id155:F2} s50@2={s50:F2} s155@2={s155:F2} s250@2={s250:F2} down250@0.5={rDown:F2}");
+
+    double rSmall75=BlastBreachMath.BreachHoleRadiusM(25.0,10.0,75.0,0.38,BlastBreachMath.TntEquivalent(75.0,false,0.0),1.35);
+    double rBig250=BlastBreachMath.BreachHoleRadiusM(125.0*BlastBreachMath.BreachThicknessScale(1.35,tnt250),30.0,250.0,0.38,tnt250,1.35);
+    double rMax250=BlastBreachMath.BreachHoleRadiusM(125.0*BlastBreachMath.BreachThicknessScale(3.0,tnt250),30.0,250.0,0.38,tnt250,3.0);
+    Check(rSmall75<0.25&&rBig250>=0.34&&rMax250>rBig250&&rMax250<=1.45,
+        $"1.0.9/1.1.3 BreachHoleRadiusM: 75mm={rSmall75:F2}m 250mm@1.35={rBig250:F2}m 250mm@3.0={rMax250:F2}m");
+
+    double capOld=BlastBreachMath.BreachCapacityAtDistanceMm(125.0,250.0,0.90);
+    double capNew=BlastBreachMath.BreachCapacityAtDistanceMm(125.0*BlastBreachMath.BreachThicknessScale(1.35,tnt250),250.0,0.90,tnt250,1.35);
+    double res=BlastBreachMath.ResidualBreachMm(200.0,30.0);
+    double resZero=BlastBreachMath.ResidualBreachMm(40.0,60.0);
+    Check(capNew>capOld*1.5&&Math.Abs(res-168.5)<1e-6&&resZero==0.0,
+        $"1.0.9/1.1.3 Reach & Residual: capOld={capOld:F1}mm -> capNew={capNew:F1}mm, residual(200 on 30mm)={res:F1}mm");
+}
+
+// ---- 1.0.10: CannonMountMath (mount strength, blast calibration, collar support loss, fallback & kinematics) ----
+{
+    double s75=CannonMountMath.MountStrength(180.0,75.0);
+    double s120=CannonMountMath.MountStrength(180.0,120.0);
+    double s250=CannonMountMath.MountStrength(180.0,250.0);
+    double sNan=CannonMountMath.MountStrength(double.NaN,-5.0);
+    Check(s75<s120&&s120<s250&&s75>115.0&&s250<340.0&&Math.Abs(sNan-CannonMountMath.MountStrength(180.0,75.0))<1e-6,
+        $"1.0.10 MountStrength: 75mm={s75:F1} 120mm={s120:F1} 250mm={s250:F1}");
+
+    double tnt75=BlastBreachMath.TntEquivalent(75.0,false,0.0);
+    double tnt152=BlastBreachMath.TntEquivalent(152.0,false,0.0);
+    double tnt250=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    double ds75=BlastBreachMath.DestructionScale(1.35,tnt75);
+    double ds152=BlastBreachMath.DestructionScale(1.35,tnt152);
+    double ds250=BlastBreachMath.DestructionScale(1.35,tnt250);
+    double effD=CannonMountMath.EffectiveBlastDistance(0.25,0.22);
+    double dmg75=CannonMountMath.CannonBlastDamage(190.0,75.0,effD,0.50,20.0,ds75);
+    double dmg152=CannonMountMath.CannonBlastDamage(190.0,152.0,effD,0.50,20.0,ds152);
+    double dmg250=CannonMountMath.CannonBlastDamage(190.0,250.0,effD,0.50,20.0,ds250);
+    Check(effD<0.25&&dmg75<s120*0.5&&dmg152>s120&&dmg250>s250,
+        $"1.0.10 CannonBlastDamage: effD={effD:F3}m, 75mm={dmg75:F1}, 152mm={dmg152:F1} (>s120={s120:F1}), 250mm={dmg250:F1} (>s250={s250:F1})");
+
+    double cRadSmall=CannonMountMath.CollarRadiusM(0.05);
+    double cRadBig=CannonMountMath.CollarRadiusM(0.60);
+    Check(Math.Abs(cRadSmall-0.22)<1e-6&&Math.Abs(cRadBig-0.48)<1e-6,
+        $"1.0.10 CollarRadiusM bounds: small={cRadSmall:F2} big={cRadBig:F2}");
+
+    double[] intact=new[]{0.02,0.03,0.04,0.02,0.05,0.03,0.04,0.03,0.95}; // 8/9 supported initially
+    double[] partial=new[]{0.02,0.55,0.55,0.55,0.55,0.03,0.04,0.03,0.95}; // 4/8 = 50% still intact -> kept
+    double[] blown=new[]{0.80,0.75,0.70,0.05,0.65,0.60,0.06,0.55,0.95}; // 2/8 = 25% < 40% -> lost!
+    double[] sparseInit=new[]{0.02,0.90,0.90,0.90,0.90,0.90,0.90,0.90,0.90}; // <2 probes supported initially
+    double[] sparseGone=new[]{0.95,0.95,0.95,0.95,0.95,0.95,0.95,0.95,0.95};
+    bool l1=CannonMountMath.IsSupportLost(intact,partial,out int si1,out int sn1);
+    bool l2=CannonMountMath.IsSupportLost(intact,blown,out int si2,out int sn2);
+    bool l3=CannonMountMath.IsSupportLost(sparseInit,sparseGone,out int si3,out int sn3);
+    Check(!l1&&si1==8&&sn1==4&&l2&&si2==8&&sn2==2&&!l3&&si3==1&&sn3==0,
+        $"1.0.10 IsSupportLost: partial=({sn1}/{si1} {l1}) blown=({sn2}/{si2} {l2}) sparse=({sn3}/{si3} {l3})");
+
+    Check(!CannonMountMath.IsFallbackHoleEngulfingMount(0.10,0.20,0.22)
+        &&CannonMountMath.IsFallbackHoleEngulfingMount(0.35,0.35,0.22)
+        &&!CannonMountMath.IsFallbackHoleEngulfingMount(0.95,0.35,0.22),
+        "1.0.10 IsFallbackHoleEngulfingMount thresholds verified");
+
+    var kDrop=CannonMountMath.ComputeDetachKinematics(CannonDetachCause.MountLost,new V3(0,2,0),new V3(0,2,2),true,new V3(0,0,1),1.5,42);
+    var kDropNoBlast=CannonMountMath.ComputeDetachKinematics(CannonDetachCause.MountLost,new V3(0,2,0),new V3(0,0,0),false,new V3(0,0,1),1.0,42);
+    var kBlast=CannonMountMath.ComputeDetachKinematics(CannonDetachCause.DirectBlast,new V3(0,2,0),new V3(0,2,2),true,new V3(0,0,1),2.0,42);
+    double spdDrop=VM.Len(kDrop.Vel),spdDropNB=VM.Len(kDropNoBlast.Vel),spdBlast=VM.Len(kBlast.Vel);
+    Check(spdDrop>=0.8&&spdDrop<=2.4&&kDrop.Vel.Y<0f&&kDropNoBlast.Vel.Y<0f&&Math.Abs(spdDropNB-1.1)<0.05&&kDrop.IgnoreFirstS<0.10
+        &&spdBlast>=2.2&&spdBlast<=6.5&&spdBlast>spdDrop&&kBlast.SpinDegPerS>kDrop.SpinDegPerS&&kBlast.IgnoreFirstS>=0.12,
+        $"1.0.10 Kinematics: drop={spdDrop:F2}m/s (y={kDrop.Vel.Y:F2}) blast={spdBlast:F2}m/s (y={kBlast.Vel.Y:F2})");
+}
+
+// ---- 1.1.0: ModuleDestructionMath (classification, strength, blast calibration, turret/module support & kinematics) ----
+{
+    Check(ModuleDestructionMath.ClassifyComponent("CombustionEngine","","Engine",true)==ModuleCategory.Powertrain
+        &&ModuleDestructionMath.ClassifyComponent("TransmissionBlock","","Trans",true)==ModuleCategory.Powertrain
+        &&ModuleDestructionMath.ClassifyComponent("DriveshaftBuilder","","",true)==ModuleCategory.Powertrain
+        &&ModuleDestructionMath.ClassifyComponent("FuelTank","","Fuel",true)==ModuleCategory.Fuel
+        &&ModuleDestructionMath.ClassifyComponent("AmmoRack","","Ammo",true)==ModuleCategory.Ammo
+        &&ModuleDestructionMath.ClassifyComponent("CrewSeat","","Gunner",true)==ModuleCategory.Interior
+        &&ModuleDestructionMath.ClassifyComponent("Radio","","",true)==ModuleCategory.Interior
+        &&ModuleDestructionMath.ClassifyComponent("TurretBasket","","",true)==ModuleCategory.Interior
+        &&ModuleDestructionMath.ClassifyComponent("TraverseMotor","","",true)==ModuleCategory.Interior
+        &&ModuleDestructionMath.ClassifyComponent("VehicleLight","","Lamp",true)==ModuleCategory.Exterior
+        &&ModuleDestructionMath.ClassifyComponent("SpareWheel","","",true)==ModuleCategory.Exterior
+        &&ModuleDestructionMath.ClassifyComponent("GunnerSight","","Sight",true)==ModuleCategory.Exterior
+        &&ModuleDestructionMath.ClassifyComponent("GunnerSight","","Sight",false)==ModuleCategory.None
+        &&ModuleDestructionMath.ClassifyComponent("PlateStructure","","",true)==ModuleCategory.None
+        &&ModuleDestructionMath.ClassifyComponent("Cannon","","",true)==ModuleCategory.None
+        &&ModuleDestructionMath.ClassifyComponent("WheelArray","","",true)==ModuleCategory.None
+        &&ModuleDestructionMath.ClassifyComponent("VehicleObjectModel","ReliktERA","Relikt",true)==ModuleCategory.None,
+        "1.1.0 ClassifyComponent categories & exclusions verified");
+
+    Check(ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Powertrain)
+        &&ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Ammo)
+        &&ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Interior)
+        &&!ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Exterior)
+        &&!ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Fuel),
+        "1.1.0 IsInternalByDefault flags verified");
+
+    double sExt=ModuleDestructionMath.ModuleStrength(ModuleCategory.Exterior,175.0,35.0,0.40);
+    double sFuel=ModuleDestructionMath.ModuleStrength(ModuleCategory.Fuel,175.0,35.0,0.65);
+    double sAmmo=ModuleDestructionMath.ModuleStrength(ModuleCategory.Ammo,175.0,35.0,0.65);
+    double sInt=ModuleDestructionMath.ModuleStrength(ModuleCategory.Interior,175.0,35.0,0.65);
+    double sPow=ModuleDestructionMath.ModuleStrength(ModuleCategory.Powertrain,175.0,35.0,0.85);
+    Check(sExt<sFuel&&sFuel<sAmmo&&sAmmo<sInt&&sInt<sPow,
+        $"1.1.0 ModuleStrength order: ext={sExt:F1} < fuel={sFuel:F1} < ammo={sAmmo:F1} < int={sInt:F1} < pow={sPow:F1}");
+
+    double effD=ModuleDestructionMath.EffectiveBlastDistance(0.35,0.40);
+    double tnt75=BlastBreachMath.TntEquivalent(75.0,false,0.0);
+    double tnt152=BlastBreachMath.TntEquivalent(152.0,false,0.0);
+    double tnt250=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    double ds75=BlastBreachMath.DestructionScale(1.35,tnt75);
+    double ds152=BlastBreachMath.DestructionScale(1.35,tnt152);
+    double ds250=BlastBreachMath.DestructionScale(1.35,tnt250);
+    double d75Ext=ModuleDestructionMath.ModuleBlastDamage(ModuleCategory.Exterior,190.0,75.0,effD,0.50,20.0,ds75);
+    double d75Pow=ModuleDestructionMath.ModuleBlastDamage(ModuleCategory.Powertrain,190.0,75.0,effD,0.50,20.0,ds75);
+    double d152Pow=ModuleDestructionMath.ModuleBlastDamage(ModuleCategory.Powertrain,190.0,152.0,effD,0.50,20.0,ds152);
+    double turStr=ModuleDestructionMath.TurretDetachStrength(320.0,0.75);
+    double turD75=ModuleDestructionMath.TurretBlastDamage(190.0,75.0,effD,0.50,20.0,ds75);
+    double turD250=ModuleDestructionMath.TurretBlastDamage(190.0,250.0,effD,0.50,20.0,ds250);
+    Check(Math.Abs(effD-0.15)<1e-6&&d75Ext>=sExt&&d75Pow<sPow&&d152Pow>=sPow&&turD75<turStr&&turD250>=turStr,
+        $"1.1.0 Blast calibration: 75mmExt={d75Ext:F1} (>={sExt:F1}), 75mmPow={d75Pow:F1} (<{sPow:F1}), 152mmPow={d152Pow:F1}, 75mmTur={turD75:F1} (<{turStr:F1}), 250mmTur={turD250:F1}");
+
+    Check(!ModuleDestructionMath.IsModuleSupportLost(0.05,0.12)
+        &&ModuleDestructionMath.IsModuleSupportLost(0.05,0.35)
+        &&ModuleDestructionMath.IsModuleSupportLost(0.05,double.PositiveInfinity)
+        &&!ModuleDestructionMath.IsModuleSupportLost(0.50,double.PositiveInfinity),
+        "1.1.0 IsModuleSupportLost rules verified");
+
+    double[] tInt=new[]{0.02,0.03,0.03,0.04,0.02,0.03,0.04,0.02};
+    double[] tKeep=new[]{0.02,0.03,0.03,0.45,0.50,0.50,0.50,0.02}; // 4/8 = 50% >= 40%
+    double[] tBlow=new[]{0.55,0.60,0.65,0.04,0.70,0.75,0.03,0.80}; // 2/8 = 25% < 40%
+    Check(!ModuleDestructionMath.IsTurretSupportLost(tInt,tKeep,out _,out _)
+        &&ModuleDestructionMath.IsTurretSupportLost(tInt,tBlow,out int ti,out int tn)&&ti==8&&tn==2,
+        "1.1.0 IsTurretSupportLost thresholds verified");
+
+    double accDrop=ModuleDestructionMath.TurretDecoupleAccel(CannonDetachCause.MountLost,15.0,1.0);
+    double accBlast=ModuleDestructionMath.TurretDecoupleAccel(CannonDetachCause.DirectBlast,15.0,2.0);
+    var kPow=ModuleDestructionMath.ComputeModuleDebrisKinematics(ModuleCategory.Powertrain,ModuleDetachCause.MountLost,new V3(0,2,0),new V3(0,2,1),true,1.0,7);
+    var kExt=ModuleDestructionMath.ComputeModuleDebrisKinematics(ModuleCategory.Exterior,ModuleDetachCause.DirectBlast,new V3(0,2,0),new V3(0,2,1),true,2.0,7);
+    Check(accDrop<accBlast&&accDrop>3.0&&accBlast>10.0&&VM.Len(kPow.Vel)<VM.Len(kExt.Vel)&&kPow.Vel.Y<0f&&kExt.SpinDegPerS>kPow.SpinDegPerS,
+        $"1.1.0 Turret/Module kinematics: accDrop={accDrop:F1} accBlast={accBlast:F1} powV={VM.Len(kPow.Vel):F2} extV={VM.Len(kExt.Vel):F2}");
+}
+
+// ---- 1.1.2: composite/layered block detection ----
+{
+    Check(BlastBreachMath.IsCompositeBlockName("Composite armour plate [Solid block]")
+        &&BlastBreachMath.IsCompositeBlockName("Composite armour plate [Layers] [FW75:1VPLboMw]")
+        &&BlastBreachMath.IsCompositeBlockName(null,"uses ebCassette_user_2a7_side_turret")
+        &&!BlastBreachMath.IsCompositeBlockName("La4 turret","regular turret armour")
+        &&!BlastBreachMath.IsCompositeBlockName(null,null),
+        "1.1.2 IsCompositeBlockName recognizes [Solid block], [Layers], [FW75:], and ebCassette");
+}
+
+// ---- 1.1.3/1.1.4: realistic composite breach scaling, smooth thickness-scaled blast holes & focused reach ----
+{
+    double tnt250=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    double bth135=BlastBreachMath.BreachThicknessScale(1.35,tnt250);
+    double bth220=BlastBreachMath.BreachThicknessScale(2.20,tnt250);
+    double cap220=125.0*bth220;
+    Check(bth135>=1.15&&bth135<=1.40&&bth220>=1.30&&bth220<=1.60&&cap220<220.0&&cap220>150.0,
+        $"1.1.3/1.1.4 BreachThicknessScale: @1.35={bth135:F2}, @2.20={bth220:F2} (cap={cap220:F1}mm -> 220mm resists, 150mm breaches)");
+
+    double ts5=BlastBreachMath.ThicknessHoleScale(5.0);
+    double ts30=BlastBreachMath.ThicknessHoleScale(30.0);
+    double ts75=BlastBreachMath.ThicknessHoleScale(75.0);
+    double ts150=BlastBreachMath.ThicknessHoleScale(150.0);
+    Check(Math.Abs(ts5-1.0)<1e-6&&ts30<ts5&&ts75<ts30&&ts150<ts75&&ts150>=0.50&&ts150<=0.62,
+        $"1.1.4 ThicknessHoleScale: 5mm={ts5:F2} > 30mm={ts30:F2} > 75mm={ts75:F2} > 150mm={ts150:F2}");
+
+    double rb220=BlastBreachMath.BlastReachBoost(tnt250,2.20);
+    double rbMax=BlastBreachMath.BlastReachBoost(40.0,3.0);
+    Check(rb220>1.3&&rb220<=2.0&&rbMax<=2.0,
+        $"1.1.4 Focused BlastReachBoost: @2.20={rb220:F2}, max={rbMax:F2}");
+
+    double r5=BlastBreachMath.BreachHoleRadiusM(cap220,5.0,250.0,0.38,tnt250,2.20);
+    double r30=BlastBreachMath.BreachHoleRadiusM(cap220,30.0,250.0,0.38,tnt250,2.20);
+    double r50=BlastBreachMath.BreachHoleRadiusM(cap220,50.0,250.0,0.38,tnt250,1.80);
+    double r75=BlastBreachMath.BreachHoleRadiusM(cap220,75.0,250.0,0.38,tnt250,2.20);
+    double r120=BlastBreachMath.BreachHoleRadiusM(cap220,120.0,250.0,0.38,tnt250,1.80);
+    double r150=BlastBreachMath.BreachHoleRadiusM(cap220,150.0,250.0,0.38,tnt250,2.20);
+    double rFloor250=BlastBreachMath.BreachHoleRadiusM(cap220,180.0,250.0,0.38,tnt250,1.0);
+    double rMaxed120=BlastBreachMath.BreachHoleRadiusM(28.8*BlastBreachMath.BreachThicknessScale(1.80,tnt250),25.5,120.0,0.38,tnt250,1.80);
+    double rNormal75=BlastBreachMath.BreachHoleRadiusM(25.0,15.0,75.0,0.38,BlastBreachMath.TntEquivalent(75.0,false,0.0),1.35);
+    Check(r5>=0.85&&r5>r30&&r30>r75&&r75>r150&&r50>=0.55&&r120>=0.35&&r150>=0.16&&rFloor250>=0.16&&rMaxed120>=0.30&&rNormal75<=0.25,
+        $"1.1.4 Mega-TNT & normal HE holes: 75mm={rNormal75:F2}m maxed120={rMaxed120:F2}m 250@50={r50:F2}m @120={r120:F2}m @150={r150:F2}m");
+}
+
+// ---- 1.1.4: BlastShockwaveMath & AddonPlateMath ----
+{
+    double tnt250=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    double dZero=BlastShockwaveMath.WaveDelaySeconds(0.20,tnt250);
+    double dMid=BlastShockwaveMath.WaveDelaySeconds(1.80,tnt250);
+    double dFar=BlastShockwaveMath.WaveDelaySeconds(15.0,tnt250);
+    double bRad=BlastShockwaveMath.ShockwaveBuckleRadiusM(0.45,tnt250);
+    Check(dZero==0.0&&dMid>=0.015&&dMid<=0.20&&dFar==0.20&&bRad>=1.0&&bRad<=1.90,
+        $"1.1.4 WaveDelay & BuckleRadius: d0={dZero:F3}s d1.8={dMid:F3}s dFar={dFar:F3}s buckleR={bRad:F2}m");
+
+    bool okHeat=BlastShockwaveMath.ComputeTankImpulse(new V3(0,1,3),new V3(0,1,0),new V3(0,1,1.5f),50000,125,0.2,1.0,1.0,true,out _,out _,out _);
+    bool ok75=BlastShockwaveMath.ComputeTankImpulse(new V3(0,1,2.2f),new V3(0,1,0),new V3(0,1,1.5f),50000,75,BlastBreachMath.TntEquivalent(75,false,0),1.0,1.0,false,out _,out _,out double dv75);
+    bool ok250=BlastShockwaveMath.ComputeTankImpulse(new V3(0,1,2.2f),new V3(0,1,0),new V3(0,1,1.5f),50000,250,tnt250,2.5,1.0,false,out var imp250,out var ap250,out double dv250);
+    double vertV=imp250.Y/50000.0;
+    double arm=VM.Len(VM.Sub(ap250,new V3(0,1,0)));
+    Check(!okHeat&&ok75&&dv75<0.40&&ok250&&dv250>=0.50&&dv250<=5.5&&vertV<=1.2501&&imp250.Z<0&&arm<=2.201,
+        $"1.1.4 ComputeTankImpulse: heat={okHeat}, 75mm dv={dv75:F2}m/s, 250mm dv={dv250:F2}m/s (vy={vertV:F2}, arm={arm:F2}m)");
+
+    double[] pInit=new[]{0.02,0.03,0.04,0.03,0.04};
+    double[] pKeep=new[]{0.02,0.48,0.45,0.04,0.04}; // 3/5 = 60% >= 38%
+    double[] pLost=new[]{0.55,0.60,0.50,0.04,0.58}; // 1/5 = 20% < 38%
+    bool keepLost=AddonPlateMath.IsAddonSupportLost(pInit,pKeep,out int si1,out int sn1);
+    bool lostLost=AddonPlateMath.IsAddonSupportLost(pInit,pLost,out int si2,out int sn2);
+    Check(!keepLost&&si1==5&&sn1==3&&lostLost&&si2==5&&sn2==1,
+        $"1.1.4 IsAddonSupportLost: keep={sn1}/{si1}, lost={sn2}/{si2}");
+}
+
+// ---- 1.1.5: APHE detonation support + combined penetration hole & forged crater dent ----
+{
+    double aphe250Breach=BlastBreachMath.EffectiveBreachMm("aphe",250,true,0.0,20.0);
+    double aphe75Breach=BlastBreachMath.EffectiveBreachMm("aphe",75,true,0.0,20.0);
+    double aphe250Tnt=BlastBreachMath.TntEquivalent(250,true,0.0,"aphe");
+    double he250Tnt=BlastBreachMath.TntEquivalent(250,true,500.0,"he");
+    Check(aphe250Breach>55.0&&aphe75Breach>4.0&&aphe75Breach<8.0&&aphe250Tnt>3.5&&aphe250Tnt<6.0&&Math.Abs(he250Tnt-12.5)<1e-6,
+        $"1.1.5 APHE telemetry fallback: 250mm breach={aphe250Breach:F1}mm (tnt={aphe250Tnt:F2}), 75mm={aphe75Breach:F1}mm, HE250={he250Tnt:F2}");
+
+    double rAphe250=PenetrationHoleMath.ComputeHoleRadiusM(250,14.0,60.0,false);
+    Check(rAphe250>0.14&&rAphe250<=0.22,
+        $"1.1.5 ComputeHoleRadiusM 250mm APHE: R={rAphe250*1000:F1}mm (>140mm clamp, <=220mm)");
+
+    var k250=PenetrationHoleMath.ClassifyHole(250,14.0,false);
+    var kHeat=PenetrationHoleMath.ClassifyHole(6,0.4,false);
+    var kRod=PenetrationHoleMath.ClassifyHole(26,9.0,false);
+    bool ok250=PenetrationHoleMath.ComputeEntryCraterDent(k250,250,14.0,80.0,rAphe250,28.0,1.45,out double cDepth,out double cRad,out double cLip);
+    bool okHeat=PenetrationHoleMath.ComputeEntryCraterDent(kHeat,6,0.4,80.0,0.025,28.0,1.45,out _,out _,out _);
+    bool okRod=PenetrationHoleMath.ComputeEntryCraterDent(kRod,26,9.0,80.0,0.032,28.0,1.45,out _,out _,out _);
+    Check(ok250&&cDepth>=20.0&&cRad>=0.35&&cLip>0.4&&!okHeat&&!okRod,
+        $"1.1.5 ComputeEntryCraterDent: 250mm depth={cDepth:F1}mm R={cRad:F2}m lip={cLip:F2}, heat={okHeat}, rod={okRod}");
+
+    // Combined PunchChannel + DentField.ApplyRich crater on a subdivided flat plate
+    var cVerts=new List<V3>();
+    var cTris=new List<int>();
+    int gridN=24;float halfW=1.2f;
+    for(int iy=0;iy<=gridN;iy++)
+        for(int ix=0;ix<=gridN;ix++)
+            cVerts.Add(new V3(-halfW+2f*halfW*ix/gridN,-halfW+2f*halfW*iy/gridN,0f));
+    for(int iy=0;iy<gridN;iy++)
+        for(int ix=0;ix<gridN;ix++)
+        {
+            int v0=iy*(gridN+1)+ix,v1=v0+1,v2=v0+(gridN+1),v3=v2+1;
+            cTris.Add(v0);cTris.Add(v1);cTris.Add(v2);
+            cTris.Add(v1);cTris.Add(v3);cTris.Add(v2);
+        }
+    var cCell=new int[cTris.Count/3];
+    var smC=new SubdivMesh(cVerts.ToArray(),null,null,null,null,null,new[]{cTris.ToArray()},null,new[]{cCell},null,0.20);
+    var brkC=new HashSet<int>();
+    int punchedC=HolePunch.PunchChannel(smC,new V3(0,0,0),new V3(0,0,1),rAphe250,0.1,0.1,0.1,PlateSide.Whole,999,brkC,12345u,out _,out _);
+    brkC.Add(999);
+    smC.Alive=new List<bool>(CellMask.AliveVertices(smC.FlatBasis.Length,smC.FlatTris,smC.FlatTriCell!,c=>brkC.Contains(c)));
+    var cEv=new DentEvent(new V3(0,0,0),new V3(0,0,1),cDepth/1000.0,cRad,PlateSide.Whole,DentStyle.Kinetic,new V3(0,0,1),0.08,cLip,0.0,777u);
+    int cMoved=DentField.ApplyRich(cEv,smC,null);
+    bool holeHasDead=smC.Alive.Contains(false);
+    double maxZIn=0,minZOut=0;
+    for(int i=0;i<smC.Basis.Count;i++)
+    {
+        if(!smC.Alive[i])continue;
+        if(smC.Disp[i].Z>maxZIn)maxZIn=smC.Disp[i].Z;
+        if(smC.Disp[i].Z<minZOut)minZOut=smC.Disp[i].Z;
+    }
+    Check(punchedC>0&&holeHasDead&&cMoved>10&&maxZIn>0.005&&minZOut<-0.002,
+        $"1.1.5 Combined Hole+Crater mesh: punched={punchedC}, moved={cMoved}, dishIn={maxZIn*1000:F1}mm, rimOut={minZOut*1000:F1}mm");
+}
+
+// ---- 1.1.6: Grounded shockwave hull impulse bounds ----
+{
+    double tnt250g=BlastBreachMath.TntEquivalent(250.0,true,500.0);
+    bool okG=BlastShockwaveMath.ComputeTankImpulse(new V3(0,2.2f,2.2f),new V3(0,1,0),new V3(0,2.2f,1.5f),40000,250,tnt250g,2.8,1.0,false,out var impG,out var apG,out double dvG);
+    double vertVg=impG.Y/40000.0;
+    double armG=VM.Len(VM.Sub(apG,new V3(0,1,0)));
+    Check(okG&&dvG<=3.201&&vertVg<=0.5501&&armG<=1.501,
+        $"1.1.6 Grounded ComputeTankImpulse: dv={dvG:F2}m/s (vy={vertVg:F2}, arm={armG:F2}m)");
 }
 
 Console.WriteLine($"SUMMARY {pass} PASS, {fail} FAIL");

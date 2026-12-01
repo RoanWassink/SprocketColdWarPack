@@ -22,6 +22,7 @@ internal sealed class MaterialEditorDraft
     private readonly string? originalResponses,originalLabels;
     private readonly JsonObject catalogue;
     private readonly Dictionary<string,(string Path,string Text,JsonObject Root)> sources=new();
+    private readonly HashSet<string> archivedIds=new(StringComparer.Ordinal);
     internal double MinimumHeatRetention=>1-catalogue["maximumAdditionalHeatLoss"]!.GetValue<double>();
     internal double MaximumHeatLoss=>catalogue["maximumAdditionalHeatLoss"]!.GetValue<double>();
     internal double MinimumRodRetention=>1-catalogue["maximumAdditionalKineticLoss"]!.GetValue<double>();
@@ -53,6 +54,7 @@ internal sealed class MaterialEditorDraft
                     if(SprocketExpandedBallistics.ExperimentalArmour.ExperimentalArmour.LegacyMaterialResponseIds.Contains(id,StringComparer.Ordinal))dynamicAliases.Add(id);
         originalLabels=File.Exists(labelPath)?File.ReadAllText(labelPath):null;
         var labels=originalLabels==null?new JsonObject():ReadLabels(originalLabels);
+        if(originalLabels!=null)foreach(var id in ReadArchived(originalLabels))archivedIds.Add(id);
         foreach(var material in materials)
         {
             // The native signature of a cassette is derived from its immutable
@@ -133,6 +135,57 @@ internal sealed class MaterialEditorDraft
         int i=1;while(Items.Any(p=>p!["id"]!.GetValue<string>()=="sprocketCustomMaterial"+i)||File.Exists(Path.Combine(technologyDirectory,"SprocketCustomMaterial"+i+".json")))i++;
         var item=JsonNode.Parse(template.ToJsonString())!.AsObject();item["id"]="sprocketCustomMaterial"+i;item["label"]="Custom material "+i;Items.Add(item);return Items.Count-1;
     }
+    internal bool IsSaved(string id)=>sources.ContainsKey(id);
+    internal bool IsArchived(string id)=>archivedIds.Contains(id);
+    internal IReadOnlyCollection<string> ArchivedIds=>archivedIds;
+    internal bool CanArchive(string id)=>IsSaved(id)&&!string.Equals(id,"rha",StringComparison.Ordinal)&&!archivedIds.Contains(id);
+    internal bool CanRestore(string id)=>archivedIds.Contains(id);
+    internal bool SetArchived(string id,bool archived)
+    {
+        if(archived){if(!CanArchive(id))return false;archivedIds.Add(id);return true;}
+        return archivedIds.Remove(id);
+    }
+    internal bool CanDeleteDraft(string id)=>!IsSaved(id)&&Items.Any(p=>p!["id"]!.GetValue<string>()==id);
+    internal bool DeleteDraft(string id)
+    {
+        if(IsSaved(id))return false;
+        for(int i=0;i<Items.Count;i++)
+            if(Items[i]!["id"]!.GetValue<string>()==id){Items.RemoveAt(i);return true;}
+        return false;
+    }
+    internal int AddSimple(string? label=null,string date="1900.01.01",double rhaFactor=1d,double density=7850d,double spallFactor=0.0005,double costMultiplier=1d)
+    {
+        int i=1;while(Items.Any(p=>p!["id"]!.GetValue<string>()=="sprocketCustomMaterial"+i)||File.Exists(Path.Combine(technologyDirectory,"SprocketCustomMaterial"+i+".json")))i++;
+        var id="sprocketCustomMaterial"+i;
+        var name=string.IsNullOrWhiteSpace(label)?"Custom material "+i:label.Trim();
+        var item=new JsonObject
+        {
+            ["id"]=id,["label"]=name,["behavior"]="passive",["date"]=date,
+            ["rhaFactor"]=rhaFactor,["density"]=density,["spallFactor"]=spallFactor,["costMultiplier"]=costMultiplier,
+            ["response"]=null
+        };
+        if(materialReactions!=null)materialReactions.Select(item,"none");
+        Items.Add(item);
+        return Items.Count-1;
+    }
+    internal int DuplicateSimple(int sourceIndex)
+    {
+        if(sourceIndex<0||sourceIndex>=Items.Count)throw new ArgumentOutOfRangeException(nameof(sourceIndex));
+        var src=Items[sourceIndex]!.AsObject();
+        var baseLabel=src["label"]?.GetValue<string>()??src["id"]!.GetValue<string>();
+        var used=Items.Select(p=>p!["label"]?.GetValue<string>()??"").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        static string FitCopyLabel(string b,string suffix)
+        {
+            var maxBase=Math.Max(1,80-suffix.Length);
+            var trimmed=b.Length>maxBase?b[..maxBase].TrimEnd():b;
+            return trimmed+suffix;
+        }
+        var copyLabel=FitCopyLabel(baseLabel," (copy)");
+        for(int n=2;used.Contains(copyLabel);n++)copyLabel=FitCopyLabel(baseLabel,$" (copy {n})");
+        return AddSimple(copyLabel,src["date"]?.GetValue<string>()??"1900.01.01",
+            src["rhaFactor"]!.GetValue<double>(),src["density"]!.GetValue<double>(),
+            src["spallFactor"]?.GetValue<double>()??0,src["costMultiplier"]?.GetValue<double>()??0);
+    }
     internal void Save()
     {
         var changes=new List<JsonFileChange>();var labels=originalLabels==null?new JsonObject():JsonNode.Parse(JsonNode.Parse(originalLabels)!["labels"]!.ToJsonString())!.AsObject();var responses=JsonNode.Parse(catalogue.ToJsonString())!.AsObject();var list=responses["responses"]!.AsArray();
@@ -178,7 +231,9 @@ internal sealed class MaterialEditorDraft
         if(list.Count==0)throw new FormatException("The existing catalogue requires at least one response.");
         var json=responses.ToJsonString(new JsonSerializerOptions{WriteIndented=true});ArmourResponses.Parse(json);
         changes.Add(new(responsePath,originalResponses,json));
-        changes.Add(new(labelPath,originalLabels,new JsonObject{["schemaVersion"]=1,["labels"]=labels}.ToJsonString(new JsonSerializerOptions{WriteIndented=true})));
+        var editorDoc=new JsonObject{["schemaVersion"]=1,["labels"]=labels};
+        if(archivedIds.Count>0)editorDoc["archived"]=new JsonArray(archivedIds.OrderBy(x=>x,StringComparer.Ordinal).Select(x=>(JsonNode)JsonValue.Create(x)!).ToArray());
+        changes.Add(new(labelPath,originalLabels,editorDoc.ToJsonString(new JsonSerializerOptions{WriteIndented=true})));
         if(materialReactions!=null)changes.Add(materialReactions.SaveChange(Items));
         JsonFileTransaction.Commit(changes);
     }
@@ -189,6 +244,22 @@ internal sealed class MaterialEditorDraft
         var labels=root["labels"]!.AsObject();
         foreach(var pair in labels){var label=pair.Value!.GetValue<string>();if(string.IsNullOrWhiteSpace(label)||label.Length>80||label.Any(char.IsControl))throw new FormatException("Invalid material name.");}
         return labels;
+    }
+    internal static HashSet<string> ReadArchived(string json)
+    {
+        var result=new HashSet<string>(StringComparer.Ordinal);
+        var root=JsonNode.Parse(json)!;
+        if(root["schemaVersion"]?.GetValue<int>()!=1)throw new FormatException("Unsupported material editor label schema.");
+        var node=root["archived"];
+        if(node==null)return result;
+        if(node is not JsonArray arr)throw new FormatException("Archived materials must be a JSON array.");
+        foreach(var entry in arr)
+        {
+            if(entry is not JsonValue v||!v.TryGetValue<string>(out var id)||string.IsNullOrWhiteSpace(id)||id.Length>80||id.Any(char.IsControl))
+                throw new FormatException("Invalid archived material ID.");
+            result.Add(id);
+        }
+        return result;
     }
     internal static bool TryDate(string text)
     {

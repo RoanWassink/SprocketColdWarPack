@@ -12,7 +12,7 @@ internal static class RuntimeGroupedProtection
     internal static void Configure(ConfigFile config)
     {
         var mode=config.Bind("Protection","GroupedBlockMode",GroupedBlockMode.PerInterval,"PerInterval charges confirmed own material intervals once per penetrator line. Legacy retains 0.22.46 grouped-block behaviour.");
-        var scale=config.Bind("Protection","CompositeProtectionScale",1d,"Global non-negative factor multiplier for cassette/composer materials only. 1 preserves the authored calibration.");
+        var scale=config.Bind("Protection","CompositeProtectionScale",1d,new ConfigDescription("Global non-negative factor multiplier for cassette/composer materials only. 1 preserves the authored calibration.",new AcceptableValueRange<double>(0.1,3.0)));
         void Refresh(){GroupedProtection.Mode=mode.Value;GroupedProtection.CompositeProtectionScale=scale.Value;}
         mode.SettingChanged+=(_,_)=>Refresh();scale.SettingChanged+=(_,_)=>Refresh();Refresh();
         // 0.22.71: the line per hit on a plate in layers is a troubleshooting aid; it was one line per hit in the log whenever detailed logging was on.

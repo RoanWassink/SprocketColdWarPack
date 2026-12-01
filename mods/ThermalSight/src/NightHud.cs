@@ -19,6 +19,8 @@ namespace SprocketThermalSight;
 // Every value is read from native state or this mod's own state; nothing is written.
 internal static class NightHud
 {
+    internal static ConfigEntry<bool> EnabledEntry => enabled;
+    internal static ConfigEntry<bool> DrawReticleEntry => drawReticle;
     private static ConfigEntry<bool> enabled = null!, drawReticle = null!;
     private static readonly HudData data = new();
     private static bool visible, failed, releasePending, shownThisFrame;

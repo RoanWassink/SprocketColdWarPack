@@ -16,7 +16,7 @@ internal sealed class MaterialEditorSession:EditorSession
         using var reader=new StreamReader(stream);
         using var reactions=typeof(MaterialEditorSession).Assembly.GetManifestResourceStream("ExpandedBallistics.Materials.ReactionTemplates")!;
         using var reactionReader=new StreamReader(reactions);
-        var playerMaterials=MaterialDatabase.MenuItems(MaterialDatabase.Materials,"");
+        var playerMaterials=MaterialDatabase.MenuItems(MaterialDatabase.Materials,"",includeArchived:true);
         draft=new(TechTreeLoader.TechDirectory,Path.Combine(Paths.ConfigPath,"sprocket.expandedballistics.responses.json"),Path.Combine(Paths.ConfigPath,"sprocket.expandedballistics.materials.editor.json"),playerMaterials.Select(m=>(m.Id,MaterialDatabase.MenuLabel(m),m.SourceFile)),reader.ReadToEnd(),Path.Combine(Paths.ConfigPath,"sprocket.expandedballistics.material.reactions.json"),reactionReader.ReadToEnd());
         foreach(var item in draft.Items)
         {

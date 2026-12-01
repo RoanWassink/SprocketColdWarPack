@@ -132,7 +132,7 @@ internal static class ShellEditorPanel
         p.AddKeyHint("Enter","save");
         p.AddShortcut("Ctrl+N",NewShell);
         p.AddShortcut("Ctrl+D",Duplicate,"duplicate");
-        p.AddShortcut("Delete",DeleteSelected,"delete draft");
+        p.AddShortcut("Delete",DeleteSelected,"delete / archive");
         p.AddShortcut("Alt+UpArrow",()=>Move(-1));
         p.AddShortcut("Alt+DownArrow",()=>Move(1));
         var diagBanner=p.Body.Stack(0);
@@ -161,6 +161,11 @@ internal static class ShellEditorPanel
         head.TextField(()=>search,v=>search=v??"","Search shells").OnChange(v=>search=v??"").MaxChars(40);
         head.Segmented(SortLabels,()=>model?.SortByDate==true?1:0,i=>{if(model!=null)model.SortByDate=i==1;})
             .Tooltip("Display order only. By date sorts by the date the shell becomes available; saved IDs and the catalogue order never change.");
+        var archiveRow=head.Row(8);
+        archiveRow.VisibleWhen(()=>model!=null&&(model.ArchivedCount>0||model.ShowArchived));
+        archiveRow.Label(()=>$"Show archived ({model?.ArchivedCount??0})",TextStyle.Small).Flex();
+        archiveRow.Toggle(()=>model?.ShowArchived==true,v=>{if(model!=null)model.ShowArchived=v;})
+            .Tooltip("Show archived saved shells in this list so you can inspect or restore them.");
         c.List<ShellRowView>(()=>model?.Filtered(search)??Array.Empty<ShellRowView>(),(r,row)=>
             {
                 row.Title=r.Title;row.Subtitle=r.Subtitle;row.Tag=r.Tag;row.TagChip=false;row.Key=r.Id; // plain tag: right-aligned, never mid-row
@@ -168,21 +173,29 @@ internal static class ShellEditorPanel
                 row.Lamp=r.Errors>0;row.LampKind=LampKind.Error;
                 // TEMP: vervalt bij Kit 0.1.3 (ListRow dim/alpha): a grey accent bar marks shells this vehicle cannot use yet.
                 if(r.Unavailable)row.AccentColor=UnavailableTint;
-                row.Removable=r.Draft;row.Selected=model!=null&&r.Id==model.SelectedId;
+                row.Removable=r.Draft||!r.Archived;row.Selected=model!=null&&r.Id==model.SelectedId;
             })
             .OnSelect(r=>{model?.Select(r.Id);SyncSelection();})
-            .OnRemove(r=>{if(model==null)return;var i=model.IndexOf(r.Id);if(i>=0)Delete(i);})
+            .OnRemove(r=>{if(model==null)return;var i=model.IndexOf(r.Id);if(i>=0)DeleteOrArchive(i);})
             .Empty("No shells loaded.").Fill();
         var foot=c.Footer("New");
         var first=foot.Row(8);
         first.Button("New shell",NewShell,ButtonStyle.Primary).WithIcon(Icon.Plus).EnabledWhen(()=>model?.CanAdd==true)
-            .Tooltip(()=>model?.CanAdd==false?"32 shells: delete a draft first.":"Pick a template (Ctrl+N).");
+            .Tooltip(()=>model?.CanAdd==false?$"{ShellProfiles.MaximumProfiles} shells: delete a draft first.":"Pick a template (Ctrl+N).");
         first.Button("Duplicate",Duplicate).EnabledWhen(()=>model!=null&&model.Selected>=0&&model.CanAdd).Tooltip("Copy the selected shell as a new draft below it (Ctrl+D).");
         var second=foot.Row(8);
         second.IconButton(Icon.ChevronUp,()=>Move(-1),"Move draft up (Alt+Up)").EnabledWhen(()=>model!=null&&model.CanMove(model.Selected,-1));
         second.IconButton(Icon.ChevronDown,()=>Move(1),"Move draft down (Alt+Down)").EnabledWhen(()=>model!=null&&model.CanMove(model.Selected,1));
-        second.Button("Delete",DeleteSelected,ButtonStyle.Danger).Compact().EnabledWhen(()=>model!=null&&model.CanDelete(model.Selected))
-            .Tooltip(()=>model!=null&&model.Selected>=0&&!model.CanDelete(model.Selected)?"Saved shells stay: vehicles use their ID.":"Delete the selected unsaved draft (Del).");
+        second.Button("Delete",DeleteSelected,ButtonStyle.Danger).Compact()
+            .VisibleWhen(()=>model==null||model.Selected<0||!model.IsSaved(model.Selected))
+            .EnabledWhen(()=>model!=null&&model.CanDelete(model.Selected))
+            .Tooltip("Delete the selected unsaved draft (Del).");
+        second.Button("Archive",DeleteSelected,ButtonStyle.Danger).Compact()
+            .VisibleWhen(()=>model!=null&&model.CanArchive(model.Selected))
+            .Tooltip("Archive this saved shell (Del): hides it from shell lists while keeping its ID so saved vehicles still load.");
+        second.Button("Restore",RestoreSelected,ButtonStyle.Primary).Compact()
+            .VisibleWhen(()=>model!=null&&model.CanRestore(model.Selected))
+            .Tooltip("Restore this archived shell back to the active shell lists.");
         second.Spacer();
         second.Button("Import JSON",()=>Reload(true),ButtonStyle.Quiet).Compact()
             .Tooltip("Import modules.import.json, or rebuild from the current shells.json. Files change only on Save, with backups.");
@@ -303,7 +316,7 @@ internal static class ShellEditorPanel
                 var modules=ModularShellDraft.FromLegacy(template)["modules"]!.AsObject();
                 var stats=ShellEditorText.Behaviour(ModularShellDraft.Infer(template))+" · "+string.Join(" · ",ModularShellDraft.ModuleKeys.Select(k=>ShellEditorText.Module(k,modules[k]!["kind"]!.GetValue<string>())));
                 var card=list.Card().OnClick(()=>Create(template,label)).MinHeight(56);
-                card.EnabledWhen(()=>model?.CanAdd==true).Tooltip(()=>model?.CanAdd==false?"32 shells: delete a draft first.":"Create a draft from "+label+".");
+                card.EnabledWhen(()=>model?.CanAdd==true).Tooltip(()=>model?.CanAdd==false?$"{ShellProfiles.MaximumProfiles} shells: delete a draft first.":"Create a draft from "+label+".");
                 var text=card.Stack(2);
                 text.Label(label,TextStyle.Label);
                 text.Label(stats,TextStyle.Small);
@@ -341,17 +354,36 @@ internal static class ShellEditorPanel
     {
         if(!Editing||model!.Selected<0)return;
         var source=model.Label;
-        if(model.Duplicate(model.Selected)<0){panel!.SetStatus("32 shells: delete a draft first.",StatusKind.Warning);return;}
+        if(model.Duplicate(model.Selected)<0){panel!.SetStatus($"{ShellProfiles.MaximumProfiles} shells: delete a draft first.",StatusKind.Warning);return;}
         SyncSelection();panel!.SetStatus($"Copied {source} as a new draft.",StatusKind.Success);
     }
-    private static void DeleteSelected(){if(Editing)Delete(model!.Selected);}
-    private static void Delete(int index)
+    private static void DeleteSelected(){if(Editing)DeleteOrArchive(model!.Selected);}
+    private static void DeleteOrArchive(int index)
     {
-        if(model==null||index<0)return;
-        if(!model.CanDelete(index)){panel?.SetStatus("Saved shells stay: vehicles use their ID. Only unsaved drafts can be deleted.",StatusKind.Warning);return;}
-        model.Select(index);var label=model.Label;
-        model.Delete(index);SyncSelection();
-        panel?.SetStatus($"Deleted the draft {label}.",StatusKind.Info);
+        if(model==null||index<0||index>=model.Count)return;
+        if(model.CanDelete(index))
+        {
+            model.Select(index);var label=model.Label;
+            model.Delete(index);SyncSelection();
+            panel?.SetStatus($"Deleted the draft {label}.",StatusKind.Info);
+            return;
+        }
+        if(model.CanArchive(index))
+        {
+            var label=model.Draft.Profiles[index]!["label"]?.GetValue<string>()??model.IdAt(index);
+            model.Archive(index);SyncSelection();
+            panel?.SetStatus($"Archived {label}. Hidden from shell lists; saved vehicles still load. Save to apply.",StatusKind.Info);
+            return;
+        }
+        if(model.CanRestore(index))
+            panel?.SetStatus("This shell is already archived. Use Restore to show it again.",StatusKind.Info);
+    }
+    private static void RestoreSelected()
+    {
+        if(!Editing||model!.Selected<0||!model.CanRestore(model.Selected))return;
+        var label=model.Label;
+        model.Restore(model.Selected);SyncSelection();
+        panel?.SetStatus($"Restored {label}. Save to apply.",StatusKind.Success);
     }
     private static void Move(int delta)
     {

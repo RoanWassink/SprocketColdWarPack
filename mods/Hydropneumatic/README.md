@@ -2,7 +2,7 @@
 
 Hydropneumatic adds a suspension part that you can adjust while you drive. You raise, lower and tilt the whole tank, or the front and rear on their own, with keys that you choose yourself.
 
-Version 0.4.4. It needs [Keybinds](../Keybinds) for its keys.
+Version 0.5.2. It needs [Keybinds](../Keybinds) for its keys.
 
 ## What it adds
 

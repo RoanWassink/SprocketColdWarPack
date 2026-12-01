@@ -11,7 +11,7 @@ internal sealed record ShellProfile(string Id, string Label, DartSettings Settin
     double AirGapLossPerCalibre = .35, double ReferenceCalibreMm = 100, AtgmSettings? Atgm = null,ShellNativeDate? MinimumDate=null,
     ShellFlight? Flight=null,IReadOnlyList<string>? NativeTechnologyIds=null,WireOptions? Wire=null,string ThreatClass="unknown",double TandemPrecursorPenetrationMm=0,IReadOnlyList<string>? ArmourThreatTags=null,
     string KineticKind="",string ChemicalSource="profile",double StandoffFreeCalibres=0,
-    ShellNativeDate? RetiredAfter=null,bool KeepAfterRetirement=false,ApheProfileOverrides? Aphe=null)
+    ShellNativeDate? RetiredAfter=null,bool KeepAfterRetirement=false,ApheProfileOverrides? Aphe=null,bool Archived=false)
 {
     internal string EffectiveKineticKind=>KineticKind.Length==0?"ap":KineticKind;
 }
@@ -19,7 +19,7 @@ internal sealed record ShellProfile(string Id, string Label, DartSettings Settin
 // Managed data only: the same validation runs before UI, previews and native shots.
 internal static class ShellProfiles
 {
-    internal const int MaximumProfiles = 32;
+    internal const int MaximumProfiles = 128;
     internal const string Vanilla = "vanilla";
     internal const string LegacyDart = "apfsds";
     private static readonly HashSet<string> Fields = new(StringComparer.Ordinal)
@@ -29,7 +29,7 @@ internal static class ShellProfiles
         "penetrationQuality", "fragmentDamageMultiplier"
     };
     private static readonly HashSet<string> Optional = new(StringComparer.Ordinal)
-    { "kineticKind", "carrierDiameterFactor", "carrierMassFraction", "chemicalSource", "standoffFreeCalibres", "retiredAfter", "keepAfterRetirement", "armourThreatTags", "tandemPrecursorPenetrationMm", "threatClass", "guidanceTransport", "wireMaximumLength", "wireRetentionSeconds", "wireDisplayWidth", "wireSampleDistance", "flight", "nativeTechnologyIds", "minimumDate", "minimumEra", "behavior", "chemicalPenetrationMm", "nativeExplosivePower", "spallMultiplier", "coneHalfAngleDegrees", "explosionScale", "secondPlatePenetrationFactor", "airGapLossPerCalibre", "referenceCalibreMm", "flightSpeed", "maxTurnRate", "maximumFlightTime", "guidanceDelay", "guidanceMode", "launchSpeed", "launchSpeedMode", "launchSpeedMultiplier", "acceleration", "motorDelay", "motorBurnTime", "coastDeceleration", "topAttackAltitude", "topAttackClimbAngle", "topAttackDiveAngle", "guidanceLaw", "leadDistanceM", "rangePattern", "humpHeightM", "humpRangeMinM", "humpRangeMaxM", "humpTerminalDistanceM", "humpRampDistanceM", "directRangeBelowM", "shortRangeThresholdM", "shortRangeGuidanceDelay", "spiralAmplitudeM", "spiralFrequencyHz", "disturbanceAmplitudeM", "disturbanceFrequencyHz", "speedCalibration", "initialElevationDegrees", "apheFuseSensitivityRhaMm", "apheFuseDelayMeters", "apheMaxGapFraction", "apheMinWallClearanceMeters", "apheOpenFallbackMeters", "apheConeHalfAngleDegrees", "apheForwardMomentumBlend", "apheFragmentCountAt100Mm", "apheFragmentMassKgAt100Mm", "apheFragmentSpeedMetersPerSecond", "apheExplosionVisualScale", "apheDetonateOnStop" };
+    { "kineticKind", "carrierDiameterFactor", "carrierMassFraction", "chemicalSource", "standoffFreeCalibres", "retiredAfter", "keepAfterRetirement", "archived", "armourThreatTags", "tandemPrecursorPenetrationMm", "threatClass", "guidanceTransport", "wireMaximumLength", "wireRetentionSeconds", "wireDisplayWidth", "wireSampleDistance", "flight", "nativeTechnologyIds", "minimumDate", "minimumEra", "behavior", "chemicalPenetrationMm", "nativeExplosivePower", "spallMultiplier", "coneHalfAngleDegrees", "explosionScale", "secondPlatePenetrationFactor", "airGapLossPerCalibre", "referenceCalibreMm", "flightSpeed", "maxTurnRate", "maximumFlightTime", "guidanceDelay", "guidanceMode", "launchSpeed", "launchSpeedMode", "launchSpeedMultiplier", "acceleration", "motorDelay", "motorBurnTime", "coastDeceleration", "topAttackAltitude", "topAttackClimbAngle", "topAttackDiveAngle", "guidanceLaw", "leadDistanceM", "rangePattern", "humpHeightM", "humpRangeMinM", "humpRangeMaxM", "humpTerminalDistanceM", "humpRampDistanceM", "directRangeBelowM", "shortRangeThresholdM", "shortRangeGuidanceDelay", "spiralAmplitudeM", "spiralFrequencyHz", "disturbanceAmplitudeM", "disturbanceFrequencyHz", "speedCalibration", "initialElevationDegrees", "apheFuseSensitivityRhaMm", "apheFuseDelayMeters", "apheMaxGapFraction", "apheMinWallClearanceMeters", "apheOpenFallbackMeters", "apheConeHalfAngleDegrees", "apheForwardMomentumBlend", "apheFragmentCountAt100Mm", "apheFragmentMassKgAt100Mm", "apheFragmentSpeedMetersPerSecond", "apheExplosionVisualScale", "apheDetonateOnStop" };
 
     internal static IReadOnlyList<ShellProfile> Parse(string json)
     {
@@ -40,7 +40,7 @@ internal static class ShellProfiles
             throw new FormatException("Unsupported shell profile schemaVersion; expected 1.");
         var profiles = root.GetProperty("profiles");
         if (profiles.ValueKind != JsonValueKind.Array || profiles.GetArrayLength() is < 1 or > MaximumProfiles)
-            throw new FormatException("Expected 1 to 32 shell profiles.");
+            throw new FormatException($"Expected 1 to {MaximumProfiles} shell profiles.");
         var result = new List<ShellProfile>();
         var ids = new HashSet<string>(StringComparer.Ordinal) { Vanilla };
         var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Vanilla ammunition" };
@@ -111,6 +111,13 @@ internal static class ShellProfiles
                     throw new FormatException($"Profile '{id}': keepAfterRetirement must be a JSON boolean.");
                 keepAfterRetirement=keepJson.GetBoolean();
             }
+            var archived=false;
+            if(item.TryGetProperty("archived",out var archivedJson))
+            {
+                if(archivedJson.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new FormatException($"Profile '{id}': archived must be a JSON boolean.");
+                archived=archivedJson.GetBoolean();
+            }
             ShellNativeDate? minimumDate=null;
             if(item.TryGetProperty("minimumDate",out var minimumJson))
             {
@@ -172,7 +179,7 @@ internal static class ShellProfiles
                     ?new WireOptions(TextOption("guidanceTransport","current"),Option("wireMaximumLength",4000),Option("wireRetentionSeconds",20),Option("wireDisplayWidth",.008),Option("wireSampleDistance",2)):null,
                 KineticKind:TextOption("kineticKind",""),ChemicalSource:TextOption("chemicalSource","profile"),
                 StandoffFreeCalibres:Option("standoffFreeCalibres",behavior is "heat" or "atgm" or "atgm_gun" ? 2d : 0d),
-                RetiredAfter:retiredAfter,KeepAfterRetirement:keepAfterRetirement,Aphe:apheOverrides);
+                RetiredAfter:retiredAfter,KeepAfterRetirement:keepAfterRetirement,Aphe:apheOverrides,Archived:archived);
             if(profile.ThreatClass is not ("unknown" or "unitaryAntitankGrenade"))
                 throw new FormatException($"Profile '{id}': invalid threatClass; expected unknown or unitaryAntitankGrenade.");
             if(profile.ThreatClass=="unitaryAntitankGrenade" && (profile.Behavior!="heat" || profile.Flight is {Guidance:not "none"}))
@@ -235,7 +242,7 @@ internal static class ShellProfiles
             retiredAfter = (string?)null
         }, new
         {
-            id = "aphe", label = "APHE (enhanced spall)",
+            id = "aphe", label = "APHE",
             penetratorDiameterFactor = .9, penetratorLengthInCalibres = 2d,
             penetratorDensity = 7800d, velocityEfficiency = .1,
             velocityMultiplier = 1d, maximumVelocityFactor = 1d,

@@ -82,7 +82,7 @@ internal sealed class ModularShellDraft
         new("apheExplosionVisualScale","Effect",.1,2,.05),
         new("keepAfterRetirement","Carrier",0,0,0,Choices:new[]{"no","yes"})
     };
-    private static readonly HashSet<string> ModifierKeys = Fields.Select(f=>f.Key).Append("minimumDate").ToHashSet(StringComparer.Ordinal);
+    private static readonly HashSet<string> ModifierKeys = Fields.Select(f=>f.Key).Append("minimumDate").Append("archived").ToHashSet(StringComparer.Ordinal);
     private readonly string originalRuntime;
     private readonly string? originalAuthoring;
     internal JsonObject Root { get; }
@@ -244,7 +244,7 @@ internal sealed class ModularShellDraft
     }
     private void ValidateIdentity()
     {
-        if(Profiles.Count is <1 or >ShellProfiles.MaximumProfiles)throw new FormatException("Use 1–32 shell profiles.");
+        if(Profiles.Count is <1 or >ShellProfiles.MaximumProfiles)throw new FormatException($"Use 1–{ShellProfiles.MaximumProfiles} shell profiles.");
         var ids=new HashSet<string>(StringComparer.Ordinal){"vanilla"};
         var labels=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"Vanilla ammunition"};
         foreach(var node in Profiles)
@@ -272,6 +272,12 @@ internal sealed class ModularShellDraft
                 {
                     var date=modifier.Value!.GetValue<string>();
                     if(date.Length>0&&(!ShellNativeDate.TryParse(date,out var parsed)||!parsed.Valid))throw new FormatException("Invalid minimumDate.");
+                    continue;
+                }
+                if(modifier.Key=="archived")
+                {
+                    var flag=modifier.Value!.GetValue<string>();
+                    if(flag is not ("no" or "yes"))throw new FormatException("Invalid archived choice.");
                     continue;
                 }
                 var field=Fields.Single(f=>f.Key==modifier.Key);
@@ -325,6 +331,12 @@ internal sealed class ModularShellDraft
             var legacy=p["legacyProfile"]?[field];
             return JsonValue.Create(legacy is JsonValue value&&value.TryGetValue<bool>(out var keep)&&keep?"yes":"no")!;
         }
+        if(field=="archived")
+        {
+            if(p["modifiers"]?[field] is {} explicitArchived)return Copy(explicitArchived);
+            var legacy=p["legacyProfile"]?[field];
+            return JsonValue.Create(legacy is JsonValue value&&value.TryGetValue<bool>(out var arch)&&arch?"yes":"no")!;
+        }
         if(field=="apheDetonateOnStop")
         {
             if(p["modifiers"]?[field] is {} explicitStop)return Copy(explicitStop);
@@ -377,6 +389,7 @@ internal sealed class ModularShellDraft
         return defaultValue!;
     }
     internal double Number(int index,string field)=>Value(index,"modifiers."+field).GetValue<double>();
+    internal bool IsArchived(int index)=>Value(index,"modifiers.archived").GetValue<string>()=="yes";
     internal sealed record Capability(string Status,string? Impact,IReadOnlyList<string> Warnings,IReadOnlyList<string> TechnologyIds);
     internal Capability Analyze(int index)
     {
@@ -451,6 +464,14 @@ internal sealed class ModularShellDraft
         }
         if(!key.StartsWith("modifiers.",StringComparison.Ordinal)||!ModifierKeys.Contains(key[10..]))throw new FormatException("Unknown modifier.");
         var name=key[10..];var modifiers=p["modifiers"]!.AsObject();
+        if(name=="archived")
+        {
+            if(value is not ("no" or "yes"))throw new FormatException("Unsupported archived choice.");
+            var legacyArchived=p["legacyProfile"]?["archived"] is JsonValue lv&&lv.TryGetValue<bool>(out var b)&&b;
+            if((value=="yes")==legacyArchived)modifiers.Remove("archived");
+            else modifiers["archived"]=value;
+            return;
+        }
         var choices=Fields.FirstOrDefault(f=>f.Key==name)?.Choices;
         if(name=="minimumDate"||choices!=null)
         {
@@ -467,12 +488,14 @@ internal sealed class ModularShellDraft
     }
     internal int Duplicate(JsonObject template)
     {
-        if(Profiles.Count>=ShellProfiles.MaximumProfiles)throw new InvalidOperationException("The catalogue supports 32 shells. No slots remain.");
+        if(Profiles.Count>=ShellProfiles.MaximumProfiles)throw new InvalidOperationException($"The catalogue supports {ShellProfiles.MaximumProfiles} shells. No slots remain.");
         var copy=Copy(template).AsObject();var ids=Profiles.Select(p=>p!["id"]!.GetValue<string>()).ToHashSet();
         var labels=Profiles.Select(p=>p!["label"]!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int n=1;while(ids.Contains("custom_"+n)||labels.Contains("Custom shell "+n))n++;
         var legacy=copy["legacyProfile"]!.AsObject();
         if(!legacy.ContainsKey("behavior"))legacy["behavior"]=copy["originBehavior"]!.GetValue<string>();
+        legacy.Remove("archived");
+        (copy["modifiers"] as JsonObject)?.Remove("archived");
         copy["id"]="custom_"+n;copy["label"]="Custom shell "+n;legacy["id"]="custom_"+n;legacy["label"]="Custom shell "+n;
         Profiles.Add(copy);return Profiles.Count-1;
     }
@@ -481,6 +504,12 @@ internal sealed class ModularShellDraft
         var row=Copy(p["legacyProfile"]!).AsObject();
         foreach(var modifier in p["modifiers"]!.AsObject())
         {
+            if(modifier.Key=="archived")
+            {
+                if(modifier.Value!.GetValue<string>()=="yes")row["archived"]=JsonValue.Create(true);
+                else row.Remove("archived");
+                continue;
+            }
             if(modifier.Key is "keepAfterRetirement" or "apheDetonateOnStop")
             {
                 row[modifier.Key]=JsonValue.Create(modifier.Value!.GetValue<string>()=="yes");
@@ -493,6 +522,7 @@ internal sealed class ModularShellDraft
             }
             row[modifier.Key]=modifier.Value==null?null:Copy(modifier.Value);
         }
+        if(row["archived"] is JsonValue av&&av.TryGetValue<bool>(out var ab)&&!ab)row.Remove("archived");
         row["id"]=Copy(p["id"]!);row["label"]=Copy(p["label"]!);
         if(row.ContainsKey("behavior")||Infer(row)!=behavior)row["behavior"]=behavior;
         if(row["minimumDate"] is JsonValue date && string.IsNullOrWhiteSpace(date.GetValue<string>()))row.Remove("minimumDate");

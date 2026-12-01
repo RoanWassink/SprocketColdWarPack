@@ -35,6 +35,7 @@ internal static class ShellEraSelection
             if(from is null||date.Value>from.Value)from=date;
         }
         if(from is {} future)return new(false,$"From {future.Year}",future,until);
+        if(p.Archived)return new(false,"Archived",null,until);
         if(until is {} retired&&context.Date>retired)
             return p.KeepAfterRetirement
                 ?new(true,$"Archive (retired {retired.Year})",null,until)
@@ -48,7 +49,7 @@ internal static class ShellEraSelection
     {
         var availability=Availability(p,c,isLauncher);
         if(availability.Selectable||!keep)return availability;
-        return availability.Reason.StartsWith("Retired ",StringComparison.Ordinal)||availability.Reason=="Launcher only"
+        return availability.Reason.StartsWith("Retired ",StringComparison.Ordinal)||availability.Reason is "Launcher only" or "Archived"
             ?availability with{Selectable=true}
             :availability;
     }

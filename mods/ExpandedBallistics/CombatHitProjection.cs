@@ -6,6 +6,8 @@ internal sealed class CombatHitView
     internal string Id="",Stage="",Name="Hit",Status="Reached",Reaction="",Damage="";
     /// <summary>0.22.51: 1 for the first crossing of this row's single object, 2 for a second crossing (a folded plate, a housing's far wall), ...</summary>
     internal int Crossing=1;
+    /// <summary>0.22.113: number of individual rounds crossed when consecutive crossings of one ammo module (basket / ammo rack) were folded into this row; 0 otherwise.</summary>
+    internal int ShellHits;
     internal CombatLayerInfo? Layer;
     internal double? Before,After;
     /// <summary>Exit measured on an earlier pass of the same plate, kept only as the last resort when nothing later is known (0.22.6B).</summary>
@@ -180,7 +182,11 @@ internal static class CombatHitProjection
         result=FoldSettled(result,continuity);
         result=Consolidate(result);
         // 0.22.51: a later crossing of the same object, with newly paid material of its own, is named as such.
-        foreach(var hit in result){hit.Crossing=continuity.Ordinal(hit.Stage,hit.Id);hit.Name+=CombatLayerContinuity.Suffix(hit.Crossing);}
+        foreach(var hit in result)
+        {
+            if(hit.ShellHits>=2){hit.Crossing=1;hit.Name+=CombatLayerContinuity.ShellHitsSuffix(hit.ShellHits);}
+            else{hit.Crossing=continuity.Ordinal(hit.Stage,hit.Id);hit.Name+=CombatLayerContinuity.Suffix(hit.Crossing);}
+        }
         // Restore event order after deferred associations, without affecting budgets or status.
         var eventOrder=new Dictionary<CombatReportEvent,int>();
         for(int i=0;i<shot.Events.Count;i++)eventOrder.TryAdd(shot.Events[i],i);
@@ -272,6 +278,7 @@ internal static class CombatHitProjection
             }
             merged.Add(hit);
         }
+        merged=FoldRepeatedAmmoHits(merged);
         for(int i=0;i<merged.Count;i++)
         {
             var hit=merged[i];
@@ -281,6 +288,69 @@ internal static class CombatHitProjection
             hit.After=hit.MeasuredExit??hit.NextEntry??next?.Before??hit.AfterEarlier;
         }
         return merged;
+    }
+    private static int? StandaloneAmmoEntity(CombatHitView hit)
+    {
+        if(hit.Layer==null||hit.Layer.AirGapMm!=null||hit.Layer.Parts.Count==0)return null;
+        if(hit.Status=="Diagnostic only"||!hit.Layer.Parts.All(CombatLayerContinuity.IsAmmoModule))return null;
+        int entity=hit.Layer.Parts[0].Entity;
+        return hit.Layer.Parts.All(p=>p.Entity==entity)?entity:null;
+    }
+    private static List<CombatHitView> FoldRepeatedAmmoHits(List<CombatHitView> hits)
+    {
+        if(hits.Count<2)return hits;
+        var result=new List<CombatHitView>(hits.Count);
+        int i=0;
+        while(i<hits.Count)
+        {
+            if(StandaloneAmmoEntity(hits[i]) is not {} entity)
+            {
+                result.Add(hits[i]);
+                i++;
+                continue;
+            }
+            var first=hits[i];
+            var run=new List<CombatHitView>{first};
+            int end=i;
+            int j=i+1;
+            while(j<hits.Count)
+            {
+                var prev=run[^1];
+                if(prev.Status is "Stopped" or "Deflected"||prev.Status.StartsWith("Stopped",StringComparison.Ordinal))break;
+                if(hits[j].Stage==first.Stage&&StandaloneAmmoEntity(hits[j])==entity)
+                {
+                    run.Add(hits[j]);end=j;j++;continue;
+                }
+                if(hits[j].Layer?.AirGapMm!=null&&hits[j].Stage==first.Stage&&j+1<hits.Count&&hits[j+1].Stage==first.Stage&&StandaloneAmmoEntity(hits[j+1])==entity)
+                {
+                    run.Add(hits[j+1]);end=j+1;j+=2;continue;
+                }
+                break;
+            }
+            if(run.Count>=2)
+            {
+                for(int k=1;k<run.Count;k++)
+                {
+                    var next=run[k];
+                    first.Details.AddRange(next.Details);
+                    if(first.After!=null)first.AfterEarlier=first.After;
+                    first.After=next.After;first.MeasuredExit=next.MeasuredExit;first.NextEntry=next.NextEntry;first.Order=next.Order;
+                    if(next.Status.StartsWith("Stopped",StringComparison.Ordinal)||next.Status=="Deflected")first.Status=next.Status;
+                    else if(next.Status=="Passed")first.Status="Passed";
+                    if(first.Reaction.Length==0)first.Reaction=next.Reaction;
+                    if(next.Damage.Length>0&&!first.Damage.Contains(next.Damage,StringComparison.Ordinal))first.Damage=first.Damage.Length==0?next.Damage:first.Damage+"; "+next.Damage;
+                }
+                first.ShellHits=run.Count;
+                result.Add(first);
+                i=end+1;
+            }
+            else
+            {
+                result.Add(first);
+                i++;
+            }
+        }
+        return result;
     }
     private static List<CombatHitView> FoldMembershipBridges(List<CombatHitView> hits)
     {

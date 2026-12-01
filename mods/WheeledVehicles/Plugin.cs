@@ -7,6 +7,7 @@ using HarmonyLib;
 namespace SprocketWheeledVehicles;
 
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+[BepInDependency("sprocket.keybinds", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "sprocket.wheeledvehicles";
@@ -29,9 +30,10 @@ public sealed class Plugin : BasePlugin
         EnableTireAudio = Config.Bind("Audio", "EnableTireAudio", true,
             "Replace steel track clatter with a soft rubber tyre rolling sound on wheeled vehicles.");
         TireAudioVolume = Config.Bind("Audio", "TireAudioVolume", 0.32f,
-            "Volume multiplier for rubber tyre rolling sound (0.0 to 1.5).");
-        DetailedLogging = Config.Bind("Diagnostics", "DetailedLogging", true,
+            new ConfigDescription("Volume multiplier for rubber tyre rolling sound (0.0 to 1.5).", new AcceptableValueRange<float>(0f, 1.5f)));
+        DetailedLogging = Config.Bind("Diagnostics", "DetailedLogging", false,
             "Verbose trace lines for testing. Warnings and errors are always logged.");
+        ModSettingsBridge.Register(Enabled, EnableTireAudio, TireAudioVolume, DetailedLogging);
 
         PatchOwner($"{PluginGuid}.blueprint", typeof(BlueprintHooks));
         PatchOwner($"{PluginGuid}.editor", typeof(EditorHooks));

@@ -134,6 +134,7 @@ internal static class ShellEditorText
     {
         var r=(reason??"").Trim();
         string Year(){var m=Regex.Match(r,@"(\d{4})");return m.Success?m.Groups[1].Value:"";}
+        if(r.Equals("Archived",StringComparison.OrdinalIgnoreCase))return "ARCHIVED";
         if(r.StartsWith("Archive",StringComparison.OrdinalIgnoreCase))return "ARCHIVE";
         if(r.StartsWith("From",StringComparison.OrdinalIgnoreCase))return Year().Length>0?Year()+"+":"LATER";
         if(r.StartsWith("Retired",StringComparison.OrdinalIgnoreCase))return Year().Length>0?"RETIRED "+Year():"RETIRED";
@@ -141,8 +142,8 @@ internal static class ShellEditorText
         if(r.StartsWith("Unavailable",StringComparison.OrdinalIgnoreCase))return "N/A";
         return null;
     }
-    /// <summary>Dimmed in the list: not available on this vehicle, except archive shells (selectable, own chip, not dimmed).</summary>
-    internal static bool Dimmed(bool available,string? reason)=>!available&&!(reason??"").TrimStart().StartsWith("Archive",StringComparison.OrdinalIgnoreCase);
+    /// <summary>Dimmed in the list: not available on this vehicle, except keepAfterRetirement archive shells (selectable, own chip, not dimmed).</summary>
+    internal static bool Dimmed(bool available,string? reason)=>!available&&!(reason??"").TrimStart().StartsWith("Archive (",StringComparison.OrdinalIgnoreCase);
     /// <summary>A two-option no/yes choice field: drawn as a Toggle.</summary>
     internal static bool IsYesNo(IReadOnlyList<string>? choices)=>choices is {Count:2}&&choices.Contains("no")&&choices.Contains("yes");
 

@@ -75,6 +75,16 @@ internal static class CombatReportView
     /// <summary>A plate that the game numbers only ("1") reads "Plate #entity" instead; a real component or plate name stays.</summary>
     internal static string PlateName(string? name,int entity)=>string.IsNullOrWhiteSpace(name)||NumericName.IsMatch(name)||name.Equals("Unnamed Structure",StringComparison.OrdinalIgnoreCase)?"Plate #"+entity.ToString(CultureInfo.InvariantCulture):name.Trim();
     internal static bool IsNumericName(string? name)=>!string.IsNullOrWhiteSpace(name)&&NumericName.IsMatch(name);
+    internal static bool IsSolidBlockPart(CombatLayerPart? part)=>part is {Armour:true}&&part.Name!=null&&part.Name.Contains("[Solid block]",StringComparison.Ordinal);
+    private static double? SolidPathMm(CombatHitView v,CombatLayerPart part)
+    {
+        var intervals=v.Details.Where(e=>e.Kind is "materialReaction" or "materialStop"&&e.PaidIntervals!=null)
+            .SelectMany(e=>e.PaidIntervals!)
+            .Where(x=>x!=null&&x.Entity==part.Entity&&double.IsFinite(x.StartM)&&double.IsFinite(x.EndM)&&x.EndM>x.StartM)
+            .Select(x=>(x.StartM,x.EndM)).Distinct().ToArray();
+        if(intervals.Length>0)return intervals.Sum(x=>(x.EndM-x.StartM)*1000);
+        return CombatForensics.Path(part);
+    }
     /// <summary>
     /// Greedy word wrap into lines of at most <paramref name="columns"/> characters (longer words are cut), at most <see cref="MaxLines"/>
     /// lines. The kit in the game (0.1.2) does not wrap a Label created inside a Repeat template and cuts it with "…", so long
@@ -99,12 +109,12 @@ internal static class CombatReportView
     // Each material piece starts a separate paragraph; never discard an equivalent thickness.
     internal static string[] ReactionLines(string text)=>text.Split('\n').SelectMany(line=>Lines(line,Fit(6),int.MaxValue)).ToArray();
     private static string Plate(CombatHitView v,CombatLayerPart[] parts)
-        =>v.Layer?.AirGapMm is {} gap?GapName(v.Layer,gap):parts.Length==1?PlateName(parts[0].Name,parts[0].Entity)+CombatLayerContinuity.Suffix(v.Crossing):parts.Length>1?$"{CombatReportLanguage.ArrayName} ({parts.Length} plates)":v.Layer?.Parts.FirstOrDefault() is {} first?ModuleName(first)+CombatLayerContinuity.Suffix(v.Crossing):CombatReportLanguage.Module(v.Name);
+        =>v.Layer?.AirGapMm is {} gap?GapName(v.Layer,gap):parts.Length==1?PlateName(parts[0].Name,parts[0].Entity)+CombatLayerContinuity.Suffix(v.Crossing):parts.Length>1?$"{CombatReportLanguage.ArrayName} ({parts.Length} plates)":v.Layer?.Parts.FirstOrDefault() is {} first?ModuleName(first)+(v.ShellHits>=2?CombatLayerContinuity.ShellHitsSuffix(v.ShellHits):CombatLayerContinuity.Suffix(v.Crossing)):CombatReportLanguage.Module(v.Name);
     private static string PlateCell(CombatHitView v,CombatLayerPart[] parts)
     {
         var name=Plate(v,parts);
         var lines=new List<string>();
-        var suffix=CombatLayerContinuity.Suffix(v.Crossing);
+        var suffix=v.ShellHits>=2?CombatLayerContinuity.ShellHitsSuffix(v.ShellHits):CombatLayerContinuity.Suffix(v.Crossing);
         string? crossing=null,tag=null;
         if(suffix.Length>0&&name.EndsWith(suffix,StringComparison.Ordinal))
         {
@@ -187,7 +197,7 @@ internal static class CombatReportView
                 var air=v.Layer?.AirGapMm!=null;
                 var material=air?"air gap":parts.Length==0?(v.Layer==null?"—":v.Layer.Parts.Any(p=>p.Name.StartsWith("Crew",StringComparison.OrdinalIgnoreCase))?"crew":"internal module"):string.Join(" / ",parts.Select(p=>CombatReportLanguage.Material(p) is {Length:>0} m?m:"armour").Distinct());
                 IReadOnlyList<double> walls=v.Walls.Count>1&&v.Walls.All(w=>Math.Abs(w-v.Walls[0])<1e-9)?new[]{v.Walls[0]}:v.Walls;
-                var thickness=air?"—":parts.Length==1?(walls.Count>1?string.Join(" + ",walls.Select(w=>N(w,"0")))+" mm":N(walls.Count==1?walls[0]:parts[0].ThicknessMm,"0")+" mm"):parts.Length>1?parts.Length+" plates":"—";
+                var thickness=air?"—":parts.Length==1?(IsSolidBlockPart(parts[0])&&SolidPathMm(v,parts[0]) is >0 and var solidMm?N(solidMm,"0")+" mm":walls.Count>1?string.Join(" + ",walls.Select(w=>N(w,"0")))+" mm":N(walls.Count==1?walls[0]:parts[0].ThicknessMm,"0")+" mm"):parts.Length>1?parts.Length+" plates":"—";
                 var angle=air?"—":parts.Length==1?N(parts[0].AngleDegrees,"0")+"°":parts.Length>1?"multiple":"—";
                 // Damage that arose in an earlier layer than the last one is noted under that layer; the last layer's damage is the summary line.
                 var note="";

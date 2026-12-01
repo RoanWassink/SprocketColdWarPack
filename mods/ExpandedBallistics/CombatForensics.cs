@@ -14,7 +14,8 @@ internal sealed record ForensicLayer(int Number,string HitId,string Stage,string
     IReadOnlyList<CompositeSublayer>? Sublayers=null,double? EraMm=null,string Plate="",
     IReadOnlyList<ForensicArrayPlate>? Plates=null,int ArrayFirst=0,string Module="",IReadOnlyList<string>? PaidIntervals=null,LayerStop? PlateStop=null,[property:System.Text.Json.Serialization.JsonIgnore] string ModuleOutcome="",[property:System.Text.Json.Serialization.JsonIgnore] bool Solid=false,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ForensicModuleLayer>? ModuleLayers=null,
-    [property:System.Text.Json.Serialization.JsonIgnore] bool PathFromIntervals=false)
+    [property:System.Text.Json.Serialization.JsonIgnore] bool PathFromIntervals=false,
+    [property:System.Text.Json.Serialization.JsonIgnore] bool NativeSolid=false)
 {
     // 0.22.91: ModuleLayers: the constituents of a layered module (VARMA, a side module) front to back, from the confirmed intervals of its hit (CombatModuleLayers). Written to the JSON
     // only when present, so the JSON of every other layer equals 0.22.90.
@@ -31,6 +32,7 @@ internal sealed record ForensicLayer(int Number,string HitId,string Stage,string
     // 0.22.81: Solid: one passage through a plate marked [Solid block] (front skin, cavity, back skin merged by LayeredPlateReport). Presentation only; not serialised, so the JSON of a model equals 0.22.80.
     /// <summary>"296 mm at 65.4°" per plate with a measured normal thickness and obliquity; "54.5 mm" for an air gap.</summary>
     internal string Geometry=>GapMm is {} g?$"{CombatForensics.N(g)} mm":
+        NativeSolid?(Parts.FirstOrDefault(p=>p.Armour&&p.AngleDegrees!=null)?.AngleDegrees is {} ang?$"obliquity {CombatForensics.N(ang)}°":""):
         string.Join(" / ",Parts.Where(p=>p.Armour&&p.ThicknessMm!=null&&p.AngleDegrees!=null).Select(p=>$"{CombatForensics.N(p.ThicknessMm)} mm at {CombatForensics.N(p.AngleDegrees)}°"));
 }
 /// <summary>
@@ -230,9 +232,12 @@ internal static class CombatForensics
             var moduleLayers=info.AirGapMm==null&&armour.Length==1?CombatModuleLayers.Sublayers(events,shot.Events,before,after):null;
             if(moduleLayers!=null)sub=constituents?CombatModuleLayers.Drawing(moduleLayers,events):null;
             bool isSolidMerged=events.Any(LayeredPlateReport.IsSolidMerged);
+            bool isNativeSolid=!isSolidMerged&&info.AirGapMm==null&&armour.Length==1&&CombatReportView.IsSolidBlockPart(armour[0]);
+            if(isNativeSolid&&plate.EndsWith(LayeredPlateReport.DerivedLabel,StringComparison.Ordinal))
+                plate=plate[..^LayeredPlateReport.DerivedLabel.Length].TrimEnd();
             var ownPaid=info.AirGapMm==null&&armour.Length==1?PaidEntityPieces(events,armour[0].Entity):Array.Empty<PaidMaterialPiece>();
             bool pathFromIntervals=false;
-            if(info.AirGapMm==null&&armour.Length==1&&moduleLayers==null&&!isSolidMerged&&ownPaid.Length>0)
+            if(info.AirGapMm==null&&armour.Length==1&&moduleLayers==null&&!isSolidMerged&&!isNativeSolid&&ownPaid.Length>0)
             {
                 double paidMm=ownPaid.Sum(p=>p.LengthMm);
                 if(path is {} facePath&&paidMm>facePath*2&&paidMm-facePath>=10){path=paidMm;pathFromIntervals=true;}
@@ -242,7 +247,7 @@ internal static class CombatForensics
                 plateStop=LayeredPlateReport.LocateComposite(armour[0].MaterialId,ownPaid,Math.Max(0,before.Value-(eraMm??0)));
             var layer=new ForensicLayer(layers.Count+1,e.HitId??info.Id,e.Stage,name,info.Parts,info.Combined,info.AirGapMm,before,after,loss,
                 main&&initial is >0&&loss!=null?100*loss/initial:null,era,position,path,
-                info.AirGapMm!=null?"#4d5965":module.Length>0&&armour.Length==0?CombatEnvelope.Grey:MaterialColour(armour.FirstOrDefault()?.MaterialId),sub,eraMm,plate,Module:module,PaidIntervals:events.Where(MaterialIntervalDisplay.Is).SelectMany(x=>MaterialIntervalDisplay.Sublayers(x,info,events)).ToArray(),PlateStop:plateStop,ModuleOutcome:module.Length>0?ModuleOutcomeOf(shot.Events,info.Parts):"",Solid:isSolidMerged,ModuleLayers:moduleLayers,PathFromIntervals:pathFromIntervals);
+                info.AirGapMm!=null?"#4d5965":module.Length>0&&armour.Length==0?CombatEnvelope.Grey:MaterialColour(armour.FirstOrDefault()?.MaterialId),sub,eraMm,plate,Module:module,PaidIntervals:events.Where(MaterialIntervalDisplay.Is).SelectMany(x=>MaterialIntervalDisplay.Sublayers(x,info,events)).ToArray(),PlateStop:plateStop,ModuleOutcome:module.Length>0?ModuleOutcomeOf(shot.Events,info.Parts):"",Solid:isSolidMerged||isNativeSolid,ModuleLayers:moduleLayers,PathFromIntervals:pathFromIntervals,NativeSolid:isNativeSolid);
             layers.Add(layer);
             position+=path??0;
             if(main)
@@ -252,7 +257,94 @@ internal static class CombatForensics
                 if(rico)ricochetLayer??=layer;
             }
         }
+        layers=FoldRepeatedAmmoModules(layers,initial,ref stopLayer,ref ricochetLayer);
         return new(layers,hidden,residual,stopped,ricochet,stopLayer,ricochetLayer,starts.Length);
+    }
+    private static int? StandaloneAmmoEntity(ForensicLayer l)
+    {
+        if(l.GapMm!=null||l.Grouped||l.Parts.Count==0)return null;
+        if(!l.Parts.All(CombatLayerContinuity.IsAmmoModule))return null;
+        int entity=l.Parts[0].Entity;
+        return l.Parts.All(p=>p.Entity==entity)?entity:null;
+    }
+    /// <summary>
+    /// 0.22.113: a carousel autoloader (basket) or ammo rack registers every individual round as a separate sub-mesh on the same entity,
+    /// so a shot flying across a ring of shells produces many consecutive crossings separated by air gaps ("11th crossing", "12th crossing"...).
+    /// Collapse any contiguous run of 2+ crossings of the same standalone ammo module (and the air gaps between them) into one readable layer
+    /// such as "Basket (hit 13 shells)", preserving exact entry/exit penetration and absorbed totals.
+    /// </summary>
+    private static List<ForensicLayer> FoldRepeatedAmmoModules(List<ForensicLayer> layers,double? initial,ref ForensicLayer? stopLayer,ref ForensicLayer? ricochetLayer)
+    {
+        if(layers.Count<2)return layers;
+        var result=new List<ForensicLayer>(layers.Count);
+        bool folded=false;
+        int i=0;
+        while(i<layers.Count)
+        {
+            if(StandaloneAmmoEntity(layers[i]) is not {} entity)
+            {
+                result.Add(layers[i]);
+                i++;
+                continue;
+            }
+            var first=layers[i];
+            var ammoRun=new List<ForensicLayer>{first};
+            int end=i;
+            int j=i+1;
+            while(j<layers.Count)
+            {
+                var prev=ammoRun[^1];
+                if(ReferenceEquals(prev,stopLayer)||ReferenceEquals(prev,ricochetLayer))break;
+                if(layers[j].Stage==first.Stage&&StandaloneAmmoEntity(layers[j])==entity)
+                {
+                    ammoRun.Add(layers[j]);
+                    end=j;
+                    j++;
+                    continue;
+                }
+                if(layers[j].GapMm!=null&&layers[j].Stage==first.Stage&&j+1<layers.Count&&layers[j+1].Stage==first.Stage&&StandaloneAmmoEntity(layers[j+1])==entity)
+                {
+                    ammoRun.Add(layers[j+1]);
+                    end=j+1;
+                    j+=2;
+                    continue;
+                }
+                break;
+            }
+            if(ammoRun.Count<2)
+            {
+                result.Add(first);
+                i++;
+                continue;
+            }
+            folded=true;
+            var last=ammoRun[^1];
+            string baseName=CombatReportView.ModuleName(first.Parts[0]);
+            string mergedName=baseName+CombatLayerContinuity.ShellHitsSuffix(ammoRun.Count);
+            double? before=first.Before,after=last.After;
+            double? absorbed=before is {} b&&after is {} a?b-a:(ammoRun.Any(x=>x.AbsorbedMm!=null)?ammoRun.Sum(x=>x.AbsorbedMm??0):(double?)null);
+            double? percent=first.Stage!="Precursor"&&initial is >0&&absorbed!=null?100*absorbed/initial:null;
+            string outcome=ammoRun.Select(x=>x.ModuleOutcome).FirstOrDefault(o=>!string.IsNullOrEmpty(o))??"";
+            var paid=ammoRun.SelectMany(x=>x.PaidIntervals??Array.Empty<string>()).Distinct().ToArray();
+            var merged=first with{Name=mergedName,Module=mergedName,Before=before,After=after,AbsorbedMm=absorbed,Percent=percent,ModuleOutcome=outcome,PaidIntervals=paid};
+            var stopRef=stopLayer;var ricoRef=ricochetLayer;
+            if(ammoRun.Any(x=>ReferenceEquals(x,stopRef)))stopLayer=merged;
+            if(ammoRun.Any(x=>ReferenceEquals(x,ricoRef)))ricochetLayer=merged;
+            result.Add(merged);
+            i=end+1;
+        }
+        if(!folded)return layers;
+        double pos=0;
+        for(int k=0;k<result.Count;k++)
+        {
+            var old=result[k];
+            var updated=old with{Number=k+1,StartMm=pos};
+            if(ReferenceEquals(old,stopLayer))stopLayer=updated;
+            if(ReferenceEquals(old,ricochetLayer))ricochetLayer=updated;
+            result[k]=updated;
+            pos+=updated.PathMm??0;
+        }
+        return result;
     }
     /// <summary>0.22.43: true when the projectile reached an internal module with residual penetration (the protective envelope was perforated).
     /// Pure and exception-safe: the hit panel calls it once per impact.</summary>
@@ -411,7 +503,7 @@ internal static class CombatForensics
             foreach(var l in layers.Where(l=>EraText(l).Length>0))
                 findings.Add($"Layer {l.Number}: {EraText(l)}"+(l.Era=="ERA activated"&&l.EraMm is >0?$"; ERA reduction {N(l.EraMm)} mm RHA-eq":"")+".");
             // Obliquity is stated where it lengthens the path by at least 5 % (1 / cos θ ≥ 1.05, θ ≥ 17.8°).
-            var angled=layers.Where(l=>l.GapMm==null).SelectMany(l=>l.Parts.Where(p=>p.Armour&&p.AngleDegrees>0&&Path(p) is {} los&&los>=1.05*p.ThicknessMm).Select(p=>(l.Number,p))).ToArray();
+            var angled=layers.Where(l=>l.GapMm==null&&!l.NativeSolid).SelectMany(l=>l.Parts.Where(p=>p.Armour&&p.AngleDegrees>0&&Path(p) is {} los&&los>=1.05*p.ThicknessMm).Select(p=>(l.Number,p))).ToArray();
             if(angled.Length>0)
             {
                 var item=angled.OrderByDescending(x=>Path(x.Item2)-x.Item2.ThicknessMm).First();var p=item.Item2;
@@ -425,7 +517,8 @@ internal static class CombatForensics
             // 0.22.91: a layered module: its constituents, the measured reduction and the sum of its confirmed intervals (the division over the constituents is derived).
             foreach(var l in layers.Where(l=>l.ModuleLayers is {Count:>0}))findings.Add(ModuleFinding(l));
             foreach(var l in layers.Where(l=>l.Sublayers is {Count:>0}&&l.ModuleLayers==null))
-                findings.Add(l.Solid?$"Layer {l.Number} ({l.Name}): solid block, {N(l.PathMm)} mm along the shot line from the entry of its front skin to the exit of its back skin; {l.Sublayers!.Count} constituent layers of the composer preset over that length, in the proportion of the preset (air as air).": // 0.22.81
+                findings.Add(l.NativeSolid?$"Layer {l.Number} ({l.Name}): solid composite, {N(l.PathMm)} mm along the shot line; {l.Sublayers!.Count} constituent layers of the composer preset over that length, in the proportion of the preset (air as air).":
+                    l.Solid?$"Layer {l.Number} ({l.Name}): solid block, {N(l.PathMm)} mm along the shot line from the entry of its front skin to the exit of its back skin; {l.Sublayers!.Count} constituent layers of the composer preset over that length, in the proportion of the preset (air as air).": // 0.22.81
                     $"Layer {l.Number} ({l.Name}): {l.Sublayers!.Count} constituent layers of the composer preset, scaled to the {N(l.Parts.First(p=>p.Armour).ThicknessMm)} mm normal thickness of the plate.");
             foreach(var a in arrays)foreach(var p in a.Plates.Where(p=>p.Sublayers is {Count:>0}))
             {

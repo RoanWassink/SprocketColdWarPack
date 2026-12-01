@@ -4,7 +4,7 @@ Telescopic Mast adds a sliding sight mast, hinge parts and a turntable to the ta
 
 ![Mast, hinge, turntable, emitter and cupola](../../docs/img/mast-hinge-rotator-emitter-cupola.png)
 
-- Version: 0.9.9
+- Version: 0.9.10
 - Plugin GUID: `sprocket.telescopicmast`
 - Requires: Sprocket Keybinds and Sprocket UI Kit (both are part of the pack)
 - Works together with: Sprocket Visual Effects (lamps), Sprocket Emitter and Sprocket Cupolas (part icon)

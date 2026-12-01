@@ -868,6 +868,595 @@ public static class HolePunch
         if(punched>0)sm.SyncFlat();
         return punched;
     }
+
+    /// <summary>1.0.3: Punches a see-through 3D shot-line cylindrical channel through both outer and inner skins (including oblique plates and hollow barrels).</summary>
+    public static int PunchChannel(
+        SubdivMesh sm,
+        V3 center,
+        V3 shotDir,
+        double holeRadiusM,
+        double maxAlongBackM,
+        double maxAlongFrontM,
+        double raggedAmp,
+        PlateSide eventSide,
+        int holeId,
+        IReadOnlySet<int> alreadyBroken,
+        uint seed,
+        out int remainingSurvivingTris,
+        out int totalSideTris)
+    {
+        remainingSurvivingTris=0;totalSideTris=0;
+        if(!(holeRadiusM>0)||sm.Basis.Count==0)return 0;
+        if(sm.SubTriCell==null)
+        {
+            sm.SubTriCell=new List<int>[sm.SubTris.Length];
+            for(int s=0;s<sm.SubTris.Length;s++)
+            {
+                int nt=sm.SubTris[s].Count/3;
+                var list=new List<int>(nt);
+                for(int i=0;i<nt;i++)list.Add(0);
+                sm.SubTriCell[s]=list;
+            }
+        }
+        var d=VM.Norm(shotDir,new V3(0,0,1));
+        var up=Math.Abs(d.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
+        var basisU=VM.Norm(VM.Cross(up,d),new V3(1,0,0));
+        var basisV=VM.Norm(VM.Cross(d,basisU),new V3(0,0,1));
+        double back=Math.Max(0.01,maxAlongBackM);
+        double front=Math.Max(0.02,maxAlongFrontM);
+        double amp=Math.Clamp(raggedAmp,0.0,0.45);
+        int punched=0,vc=sm.Basis.Count;
+
+        for(int s=0;s<sm.SubTris.Length;s++)
+        {
+            var st=sm.SubTris[s];var sc=sm.SubTriCell[s];var ss=sm.SubTriSide?[s];
+            int nt=st.Count/3;
+            while(sc.Count<nt)sc.Add(0);
+            for(int ti=0;ti<nt;ti++)
+            {
+                if(eventSide!=PlateSide.Whole&&ss!=null&&ti<ss.Count&&ss[ti]!=(byte)eventSide)continue;
+                totalSideTris++;
+                int curCell=sc[ti];
+                if(curCell>=0&&alreadyBroken.Contains(curCell))continue;
+                int ia=st[ti*3],ib=st[ti*3+1],ic=st[ti*3+2];
+                if(ia<0||ib<0||ic<0||ia>=vc||ib>=vc||ic>=vc){remainingSurvivingTris++;continue;}
+                V3 a=sm.Basis[ia],b=sm.Basis[ib],c=sm.Basis[ic];
+                var cen=new V3((a.X+b.X+c.X)/3f,(a.Y+b.Y+c.Y)/3f,(a.Z+b.Z+c.Z)/3f);
+                var w=VM.Sub(cen,center);
+                double along=VM.Dot(w,d);
+                if(along>=-back&&along<=front)
+                {
+                    var wp=VM.Sub(w,VM.Mul(d,along));
+                    double perp=VM.Len(wp);
+                    double rEff=PenetrationHoleMath.RaggedChannelRadius(holeRadiusM,amp,Math.Atan2(VM.Dot(wp,basisV),VM.Dot(wp,basisU)),seed);
+                    if(perp<=rEff)
+                    {
+                        sc[ti]=holeId;
+                        punched++;
+                        continue;
+                    }
+                }
+                remainingSurvivingTris++;
+            }
+        }
+        if(punched>0)sm.SyncFlat();
+        return punched;
+    }
+
+    /// <summary>1.0.4: Projects surviving boundary vertices of a punched channel hole onto the exact circle/ellipse
+    /// around (center, shotDir) while staying flush in the plate surface plane, turning sawtooth edges into crisp round holes.</summary>
+    public static int SnapBoundaryToCircle(
+        SubdivMesh sm,
+        V3 center,
+        V3 shotDir,
+        double holeRadiusM,
+        double raggedAmp,
+        int holeId,
+        IReadOnlySet<int> alreadyBroken,
+        uint seed,
+        double maxSnapM,
+        List<int>? movedOut=null)
+    {
+        if(!(holeRadiusM>0)||sm.SubTriCell==null||sm.Basis.Count==0)return 0;
+        var d=VM.Norm(shotDir,new V3(0,0,1));
+        var up=Math.Abs(d.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
+        var basisU=VM.Norm(VM.Cross(up,d),new V3(1,0,0));
+        var basisV=VM.Norm(VM.Cross(d,basisU),new V3(0,0,1));
+        double amp=Math.Clamp(raggedAmp,0.0,0.45);
+        double snapCap=Math.Max(0.004,maxSnapM);
+        int vc=sm.Basis.Count;
+
+        var vKeys=new SpatialPosKey[vc];
+        var keyGroups=new Dictionary<SpatialPosKey,List<int>>();
+        for(int i=0;i<vc;i++)
+        {
+            var k=SpatialPosKey.Quantize(sm.Basis[i]);
+            vKeys[i]=k;
+            if(!keyGroups.TryGetValue(k,out var g)){g=new List<int>(2);keyGroups[k]=g;}
+            g.Add(i);
+        }
+
+        var holeKeys=new HashSet<SpatialPosKey>();
+        var survNormSum=new Dictionary<SpatialPosKey,V3>();
+        for(int s=0;s<sm.SubTris.Length;s++)
+        {
+            var st=sm.SubTris[s];var sc=sm.SubTriCell[s];int nt=st.Count/3;
+            for(int ti=0;ti<nt&&ti<sc.Count;ti++)
+            {
+                int ia=st[ti*3],ib=st[ti*3+1],ic=st[ti*3+2];
+                if(ia<0||ib<0||ic<0||ia>=vc||ib>=vc||ic>=vc)continue;
+                int c=sc[ti];
+                if(c==holeId)
+                {
+                    holeKeys.Add(vKeys[ia]);holeKeys.Add(vKeys[ib]);holeKeys.Add(vKeys[ic]);
+                }
+                else if(c<0||!alreadyBroken.Contains(c))
+                {
+                    V3 a=sm.Basis[ia],b=sm.Basis[ib],cc=sm.Basis[ic];
+                    var fn=VM.Norm(VM.Cross(VM.Sub(b,a),VM.Sub(cc,a)),new V3(0,0,0));
+                    if(VM.Len(fn)<0.5)continue;
+                    void Acc(SpatialPosKey k)
+                    {
+                        if(survNormSum.TryGetValue(k,out var cur))
+                        {
+                            if(VM.Dot(cur,fn)<0)fn=VM.Mul(fn,-1.0);
+                            survNormSum[k]=VM.Add(cur,fn);
+                        }
+                        else survNormSum[k]=fn;
+                    }
+                    Acc(vKeys[ia]);Acc(vKeys[ib]);Acc(vKeys[ic]);
+                }
+            }
+        }
+        if(holeKeys.Count==0)return 0;
+
+        int moved=0;
+        foreach(var k in holeKeys)
+        {
+            if(!survNormSum.TryGetValue(k,out var nSum))continue;
+            if(!keyGroups.TryGetValue(k,out var group)||group.Count==0)continue;
+            V3 p=sm.Basis[group[0]];
+            var w=VM.Sub(p,center);
+            double along=VM.Dot(w,d);
+            var wp=VM.Sub(w,VM.Mul(d,along));
+            double perp=VM.Len(wp);
+            if(perp<1e-5)continue;
+
+            double rTarget=PenetrationHoleMath.RaggedChannelRadius(holeRadiusM,amp,Math.Atan2(VM.Dot(wp,basisV),VM.Dot(wp,basisU)),seed);
+            double diff=Math.Clamp(rTarget-perp,-snapCap,snapCap);
+            if(Math.Abs(diff)<1e-5)continue;
+
+            var radDir=VM.Mul(wp,1.0/perp);
+            var nSurf=VM.Norm(nSum,new V3(0,0,0));
+            V3 slide=radDir;
+            if(VM.Len(nSurf)>0.5)
+            {
+                double dDotN=VM.Dot(d,nSurf);
+                if(Math.Abs(dDotN)>=0.12)
+                {
+                    // Exact in-plane radial vector: dot(slide, nSurf) == 0 and perp projection onto cylinder == radDir.
+                    slide=VM.Sub(radDir,VM.Mul(d,VM.Dot(radDir,nSurf)/dDotN));
+                    double sLen=VM.Len(slide);
+                    if(sLen>6.5)slide=VM.Mul(slide,6.5/sLen);
+                }
+            }
+            var delta=VM.Mul(slide,diff);
+            for(int gi=0;gi<group.Count;gi++)
+            {
+                int vi=group[gi];
+                var nd=VM.Add(sm.Disp[vi],delta);
+                double l=VM.Len(nd);
+                if(sm.MaxDepthM>0&&l>sm.MaxDepthM)nd=VM.Mul(nd,sm.MaxDepthM/l);
+                sm.Disp[vi]=nd;
+                moved++;
+                movedOut?.Add(vi);
+            }
+        }
+        return moved;
+    }
+
+    /// <summary>1.0.5: Lifts and flares plate vertices around a punched entry/exit hole into an irregular forged/molten 3D splash crown.</summary>
+    public static int ApplySplashCrown(
+        SubdivMesh sm,
+        V3 faceCenter,
+        V3 shotDir,
+        V3 outwardNormal,
+        double holeRadiusM,
+        double raggedAmp,
+        SplashCrownSpec crown,
+        double skinBandM,
+        PlateSide eventSide,
+        IReadOnlySet<int>? alreadyBroken,
+        List<int>? movedOut=null)
+    {
+        if(!crown.HasCrown||!(holeRadiusM>0)||sm.Basis.Count==0)return 0;
+        _ = alreadyBroken;
+        PenetrationHoleMath.BuildChannelFrame(shotDir,outwardNormal,out var d,out var basisU,out var basisV,out var outN,out var liftDir,out var downDir,out double obliqueSin);
+
+        int vc=sm.Basis.Count;
+        var keyGroups=new Dictionary<SpatialPosKey,List<int>>();
+        for(int i=0;i<vc;i++)
+        {
+            if(sm.Alive!=null&&i<sm.Alive.Count&&!sm.Alive[i])continue;
+            if(eventSide!=PlateSide.Whole&&sm.VertSide!=null&&i<sm.VertSide.Count&&sm.VertSide[i]!=0&&sm.VertSide[i]!=(byte)eventSide)continue;
+            var k=SpatialPosKey.Quantize(sm.Basis[i]);
+            if(!keyGroups.TryGetValue(k,out var g)){g=new List<int>(2);keyGroups[k]=g;}
+            g.Add(i);
+        }
+        if(keyGroups.Count==0)return 0;
+
+        double band=Math.Max(0.004,skinBandM);
+        double amp=Math.Clamp(raggedAmp,0.0,0.45);
+        int moved=0;
+
+        foreach(var group in keyGroups.Values)
+        {
+            int rep=group[0];
+            V3 pPos=sm.Position(rep);
+            var w=VM.Sub(pPos,faceCenter);
+            double planeDist=Math.Abs(VM.Dot(w,outN));
+            if(planeDist>band)continue;
+
+            double along=VM.Dot(w,d);
+            var wp=VM.Sub(w,VM.Mul(d,along));
+            double perp=VM.Len(wp);
+            double angle=perp>1e-5?Math.Atan2(VM.Dot(wp,basisV),VM.Dot(wp,basisU)):0.0;
+            double rEff=PenetrationHoleMath.RaggedChannelRadius(holeRadiusM,amp,angle,crown.Seed);
+            double u=perp/Math.Max(1e-5,rEff);
+            if(u<0.85||u>=crown.OuterRadiusMult)continue;
+
+            double uEval=Math.Max(1.0,u);
+            var radDir=perp>1e-5?VM.Mul(wp,1.0/perp):basisU;
+            double downDot=VM.Dot(radDir,downDir);
+            double lift=PenetrationHoleMath.EvalSplashCrown(crown,uEval,angle,obliqueSin,downDot,out double flare);
+            var delta=VM.Add(VM.Mul(liftDir,lift),VM.Mul(radDir,flare));
+            if(VM.Len(delta)<1e-6)continue;
+
+            for(int gi=0;gi<group.Count;gi++)
+            {
+                int vi=group[gi];
+                var nd=VM.Add(sm.Disp[vi],delta);
+                double l=VM.Len(nd);
+                if(sm.MaxDepthM>0&&l>sm.MaxDepthM)nd=VM.Mul(nd,sm.MaxDepthM/l);
+                sm.Disp[vi]=nd;
+                moved++;
+                movedOut?.Add(vi);
+            }
+        }
+        return moved;
+    }
+}
+
+/// <summary>1.0.5: Penetration visual classification so small-calibre APFSDS stays tight while HEAT and heavy AP/APFSDS get dramatic crowns and glow.</summary>
+public enum PenetrationHoleKind{SmallKinetic=0,HeatJet=1,LargeApfsds=2,HeavyAp=3,ExitBlowout=4}
+
+/// <summary>1.0.5: Geometry specification for the upturned forged/molten steel collar around a penetration channel.</summary>
+public readonly struct SplashCrownSpec
+{
+    public readonly double CrownHeightM,OuterRadiusMult,RadialFlareM,ScorchDipM,ObliqueBoost;
+    public readonly int Lobes;
+    public readonly uint Seed;
+    public readonly bool IsExit;
+    public SplashCrownSpec(double crownHeightM,double outerRadiusMult,double radialFlareM,double scorchDipM,double obliqueBoost,int lobes,uint seed,bool isExit)
+    {
+        CrownHeightM=crownHeightM;OuterRadiusMult=outerRadiusMult;RadialFlareM=radialFlareM;
+        ScorchDipM=scorchDipM;ObliqueBoost=obliqueBoost;Lobes=lobes;Seed=seed;IsExit=isExit;
+    }
+    public bool HasCrown=>CrownHeightM>1e-5;
+    public SplashCrownSpec Scaled(double factor)=>new(CrownHeightM*factor,OuterRadiusMult,RadialFlareM*factor,ScorchDipM*factor,ObliqueBoost,Lobes,Seed,IsExit);
+}
+
+/// <summary>1.0.5: Linear/HDR color and alpha output for a cooling molten steel rim.</summary>
+public readonly struct GlowColorState
+{
+    public readonly float R,G,B,A,HeatNorm;
+    public GlowColorState(float r,float g,float b,float a,float heatNorm){R=r;G=g;B=b;A=a;HeatNorm=heatNorm;}
+}
+
+/// <summary>1.0.3/1.0.5: Realistic penetration hole sizing, splash crowns, multi-frequency raggedness, and barrel wall helpers.</summary>
+public static class PenetrationHoleMath
+{
+    public static bool ShouldPunchKineticHole(bool penetrated,bool deflected,bool embedded,int calibreMm,double energyMJ)
+        =>penetrated&&double.IsFinite(energyMJ)&&energyMJ>=0.002&&(calibreMm>=1||energyMJ>=0.005);
+
+    public static PenetrationHoleKind ClassifyHole(int calibreMm,double energyMJ,bool isExit)
+    {
+        if(isExit)return PenetrationHoleKind.ExitBlowout;
+        if(calibreMm>0&&calibreMm<=12)return PenetrationHoleKind.HeatJet;
+        double e=double.IsFinite(energyMJ)&&energyMJ>0?energyMJ:0.25;
+        if(e<1.0)return PenetrationHoleKind.SmallKinetic;
+        if(calibreMm>=15&&calibreMm<=55&&e>=3.0)return PenetrationHoleKind.LargeApfsds;
+        return PenetrationHoleKind.HeavyAp;
+    }
+
+    public static double ComputeRaggedAmp(PenetrationHoleKind kind)=>kind switch
+    {
+        PenetrationHoleKind.SmallKinetic=>0.06,
+        PenetrationHoleKind.HeatJet=>0.09,
+        PenetrationHoleKind.LargeApfsds=>0.11,
+        PenetrationHoleKind.HeavyAp=>0.14,
+        PenetrationHoleKind.ExitBlowout=>0.20,
+        _=>0.10
+    };
+
+    /// <summary>1.0.5: Strictly 2*pi-periodic 3-octave angular radius modulation so holes look organically forged/melted instead of laser-drilled.</summary>
+    public static double RaggedChannelRadius(double baseRadiusM,double raggedAmp,double angle,uint seed)
+    {
+        if(!(baseRadiusM>0)||double.IsNaN(baseRadiusM))return 0;
+        double amp=Math.Clamp(raggedAmp,0.0,0.45);
+        if(amp<=1e-4)return baseRadiusM;
+        double n1=DentMath.AngularNoise(seed,angle);
+        double n2=DentMath.AngularNoise(seed^0x9E3779B9u,angle*2.0);
+        double n3=DentMath.AngularNoise(seed^0x85EBCA6Bu,angle*4.0);
+        return baseRadiusM*Math.Clamp(1.0+amp*(0.55*n1+0.30*n2+0.15*n3),0.70,1.38);
+    }
+
+    /// <summary>1.0.6: Attenuates cylinder-space raggedness at steep obliquity (&gt; ~50 deg) so 1/cos(theta) projection does not create giant zig-zags.</summary>
+    public static double ObliqueRaggedAmp(double baseRaggedAmp,double cosAngle)
+    {
+        double c=Math.Clamp(Math.Abs(cosAngle),0.12,1.0);
+        double scale=c>=0.65?1.0:Math.Clamp(Math.Pow(c/0.65,0.90),0.25,1.0);
+        return baseRaggedAmp*scale;
+    }
+
+    /// <summary>1.0.6: Keeps splash crowns compact at extreme slope angles while preserving full crowns on normal/moderate RHA hits.</summary>
+    public static double ObliqueCrownScale(double cosAngle)
+    {
+        double c=Math.Clamp(Math.Abs(cosAngle),0.12,1.0);
+        return c>=0.55?1.0:Math.Clamp(0.45+0.55*(c/0.55),0.45,1.0);
+    }
+
+    /// <summary>1.0.6: Axial punch slack beyond the skin intersection so oblique ellipses R*tan(theta) are never clipped.</summary>
+    public static double ObliqueChannelSlackM(double rHoleM,double cosAngle)
+    {
+        double c=Math.Clamp(Math.Abs(cosAngle),0.14,1.0);
+        double sin=Math.Sqrt(Math.Max(0.0,1.0-c*c));
+        return Math.Clamp(rHoleM*(sin/c)*1.45+0.03,0.05,0.36);
+    }
+
+    /// <summary>1.0.5: Computes splash crown height, radial flare, and lobe profile scaled to round type &amp; energy.</summary>
+    public static SplashCrownSpec ComputeSplashCrown(PenetrationHoleKind kind,double energyMJ,double rHoleM,double wallThMm,uint seed)
+    {
+        _ = rHoleM;
+        _ = wallThMm;
+        double e=double.IsFinite(energyMJ)&&energyMJ>0?energyMJ:0.25;
+        switch(kind)
+        {
+            case PenetrationHoleKind.ExitBlowout:
+            {
+                double eNorm=Math.Clamp(e/10.0,0.0,1.0);
+                double h=0.018+0.020*Math.Sqrt(eNorm);
+                return new SplashCrownSpec(h,2.75,h*0.38,0.0,0.50,5+(int)(seed%3u),seed,true);
+            }
+            case PenetrationHoleKind.HeatJet:
+            {
+                double eNorm=Math.Clamp(e/1.5,0.0,1.0);
+                double h=0.008+0.007*eNorm;
+                return new SplashCrownSpec(h,2.50,h*0.24,0.0035,0.35,6+(int)(seed%3u),seed,false);
+            }
+            case PenetrationHoleKind.SmallKinetic:
+            {
+                double eNorm=Math.Clamp(e/1.0,0.0,1.0);
+                double h=0.003+0.003*eNorm;
+                return new SplashCrownSpec(h,1.95,h*0.14,0.0,0.25,5+(int)(seed%2u),seed,false);
+            }
+            default:
+            {
+                double h=e>=4.0
+                    ?0.014+0.014*Math.Clamp((e-4.0)/10.0,0.0,1.0)
+                    :0.006+0.008*Math.Clamp((e-1.0)/3.0,0.0,1.0);
+                double outerMult=e>=4.0?2.55:2.25;
+                double flare=h*(e>=4.0?0.28:0.20);
+                double oblique=e>=4.0?0.65:0.45;
+                return new SplashCrownSpec(h,outerMult,flare,0.0,oblique,5+(int)(seed%4u),seed,false);
+            }
+        }
+    }
+
+    /// <summary>1.0.5: Evaluates outward splash crown lift and radial flare at normalized radius u &gt;= 1.0.</summary>
+    public static double EvalSplashCrown(SplashCrownSpec spec,double u,double angle,double obliqueSin,double downrangeDot,out double flareM)
+    {
+        flareM=0;
+        if(!spec.HasCrown||double.IsNaN(u)||u>=spec.OuterRadiusMult||u<0.70)return 0;
+        double t=Math.Clamp((u-1.0)/Math.Max(0.35,spec.OuterRadiusMult-1.0),0.0,1.0);
+        double phase=(spec.Seed&1023u)*(2.0*Math.PI/1024.0);
+        double primary=0.5+0.5*Math.Sin(spec.Lobes*angle+phase);
+        double jitter=DentMath.AngularNoise(spec.Seed^0x51F7D231u,angle*2.0);
+        double lobeMod=Math.Clamp(0.58+0.52*primary+0.22*jitter,0.35,1.45);
+        double asym=1.0+spec.ObliqueBoost*Math.Clamp(obliqueSin,0.0,0.95)*Math.Max(0.0,downrangeDot);
+        double crown=Math.Pow(1.0-t,2.2)*(0.82+0.36*Math.Sin(Math.PI*Math.Min(1.0,t*3.2)));
+        double dip=0.0;
+        if(spec.ScorchDipM>0&&t>0.35&&t<1.0)
+        {
+            double s=Math.Sin(Math.PI*(t-0.35)/0.65);
+            dip=spec.ScorchDipM*s*s;
+        }
+        flareM=spec.RadialFlareM*Math.Pow(1.0-t,2.4)*lobeMod*asym;
+        return spec.CrownHeightM*crown*lobeMod*asym-dip;
+    }
+
+    /// <summary>1.0.5: Orthonormal cylinder frame + outward crown lift &amp; downrange asymmetry vectors shared across crown, tunnel, and glow ring builders.</summary>
+    public static void BuildChannelFrame(
+        V3 shotDir,
+        V3 outwardNormal,
+        out V3 d,
+        out V3 basisU,
+        out V3 basisV,
+        out V3 outN,
+        out V3 liftDir,
+        out V3 downDir,
+        out double obliqueSin)
+    {
+        d=VM.Norm(shotDir,new V3(0,0,1));
+        var up=Math.Abs(d.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
+        basisU=VM.Norm(VM.Cross(up,d),new V3(1,0,0));
+        basisV=VM.Norm(VM.Cross(d,basisU),new V3(0,0,1));
+        outN=VM.Norm(outwardNormal,VM.Mul(d,-1.0));
+        var dBack=VM.Dot(outN,d)>=0?d:VM.Mul(d,-1.0);
+        liftDir=VM.Norm(VM.Add(VM.Mul(outN,0.78),VM.Mul(dBack,0.22)),outN);
+
+        var tPlane=VM.Sub(d,VM.Mul(outN,VM.Dot(d,outN)));
+        obliqueSin=Math.Min(0.95,VM.Len(tPlane));
+        var downProj=VM.Sub(tPlane,VM.Mul(d,VM.Dot(tPlane,d)));
+        downDir=VM.Len(downProj)>1e-5?VM.Norm(downProj,basisU):basisU;
+    }
+
+    /// <summary>Realistic hole radius (m) scaling with penetrator diameter, kinetic energy (MJ), plate thickness, and exit petaling.</summary>
+    public static double ComputeHoleRadiusM(int calibreMm,double energyMJ,double thicknessMm,bool isExit,double scale=1.0)
+    {
+        double sc=double.IsFinite(scale)?Math.Clamp(scale,0.25,2.5):1.0;
+        double e=double.IsFinite(energyMJ)&&energyMJ>0?energyMJ:0.25;
+        double th=double.IsFinite(thicknessMm)&&thicknessMm>0?thicknessMm:25.0;
+        double r;
+        if(calibreMm>0&&calibreMm<=12)
+        {
+            // HEAT / shaped-charge jet: crisp, narrow hole (~3.6-6.2 cm diameter)
+            r=0.018+0.009*Math.Clamp(Math.Sqrt(e/1.5),0.0,1.45);
+        }
+        else if(calibreMm>=15&&calibreMm<=50&&e>=3.0)
+        {
+            // APFSDS / high-velocity subcalibre rod: hydrodynamic expansion (~1.8-2.5x rod diameter)
+            double rodR=(calibreMm/1000.0)*0.5;
+            double expand=1.85+0.45*Math.Clamp(Math.Pow(e/6.0,0.25),0.75,1.50);
+            r=Math.Max(0.024,rodR*expand);
+        }
+        else
+        {
+            // Full-calibre AP / APCBC / APHE / autocannon (~1.1-1.4x calibre diameter)
+            double calM=(calibreMm>0?calibreMm:40.0)/1000.0;
+            double eFactor=Math.Clamp(Math.Pow(e/4.0,0.15),0.85,1.35);
+            r=calM*0.58*eFactor;
+        }
+        if(isExit)r*=th<=60.0?1.24:1.12;
+        return Math.Clamp(r*sc,0.016,0.22);
+    }
+
+    /// <summary>1.1.5: Forged entry crater dish + raised rim around a full-calibre penetrating hole (skipping tiny HEAT jets and subcalibre rods).</summary>
+    public static bool ComputeEntryCraterDent(
+        PenetrationHoleKind kind,
+        int calibreMm,
+        double energyMJ,
+        double plateThicknessMm,
+        double holeRadiusM,
+        double baseKineticDepthMm,
+        double visualScale,
+        out double depthMm,
+        out double radiusM,
+        out double lipRatio)
+    {
+        depthMm=0;radiusM=0;lipRatio=0;
+        if(kind==PenetrationHoleKind.HeatJet||kind==PenetrationHoleKind.LargeApfsds||calibreMm<55)return false;
+        if(!(baseKineticDepthMm>0)||!double.IsFinite(baseKineticDepthMm)||!(holeRadiusM>0))return false;
+        double th=double.IsFinite(plateThicknessMm)&&plateThicknessMm>0?plateThicknessMm:25.0;
+        double baseDepth=DentMath.KineticDepthMm(baseKineticDepthMm,energyMJ,th,DentStyle.ExitBlowout,visualScale);
+        double calScale=Math.Clamp(calibreMm/100.0,0.75,1.85);
+        depthMm=Math.Clamp(baseDepth*calScale,12.0,95.0);
+        double rMin=Math.Max(0.22,holeRadiusM*2.35);
+        double rCal=DentMath.KineticRadiusM(0.24,calibreMm,energyMJ,DentStyle.ExitBlowout);
+        radiusM=Math.Clamp(Math.Max(rMin,rCal),rMin,0.75);
+        lipRatio=0.55;
+        return depthMm>=4.0;
+    }
+
+    /// <summary>Adaptive local subdivision core edge (m in local space) tight enough to resolve crisp small penetration holes.</summary>
+    public static double ComputeSubdivCoreEdgeM(double holeRadiusLocal,double defaultCoreEdgeLocal)
+    {
+        double target=holeRadiusLocal*0.44;
+        double cap=Math.Min(0.032,Math.Max(0.012,defaultCoreEdgeLocal));
+        return Math.Clamp(target,0.008,cap);
+    }
+
+    /// <summary>Clamped barrel wall thickness (mm) from blueprint start/end values.</summary>
+    public static double BarrelWallThicknessMm(double startMm,double endMm,double fallbackMm=25.0)
+    {
+        double avg=0.5*(startMm+endMm);
+        if(!double.IsFinite(avg)||avg<=1.0)avg=fallbackMm;
+        return Math.Clamp(avg,8.0,120.0);
+    }
+}
+
+/// <summary>1.0.5: Thermal cooling curve, sizing, and HDR emissive color ramp for molten hole rims &amp; scorch rings.</summary>
+public static class PenetrationGlowMath
+{
+    public static double CoolingHeat(double elapsedS,double durationS)
+    {
+        if(!double.IsFinite(elapsedS)||!double.IsFinite(durationS)||durationS<=0)return 0.0;
+        double u=Math.Clamp(elapsedS/durationS,0.0,1.0);
+        return Math.Pow(1.0-u,1.85);
+    }
+
+    public static double GlowIntensityScale(PenetrationHoleKind kind,double energyMJ)
+    {
+        double e=double.IsFinite(energyMJ)&&energyMJ>0?energyMJ:0.25;
+        return kind switch
+        {
+            PenetrationHoleKind.HeatJet=>1.25+0.15*Math.Clamp(e/2.0,0.0,1.0),
+            PenetrationHoleKind.LargeApfsds=>1.05+0.15*Math.Clamp((e-3.0)/10.0,0.0,1.0),
+            PenetrationHoleKind.HeavyAp=>0.95+0.15*Math.Clamp((e-3.0)/10.0,0.0,1.0),
+            PenetrationHoleKind.SmallKinetic=>0.45,
+            PenetrationHoleKind.ExitBlowout=>0.55,
+            _=>0.85
+        };
+    }
+
+    public static double ScorchStrength(PenetrationHoleKind kind,double energyMJ)
+    {
+        _ = energyMJ;
+        return kind switch
+        {
+            PenetrationHoleKind.HeatJet=>0.92,
+            PenetrationHoleKind.LargeApfsds=>0.85,
+            PenetrationHoleKind.HeavyAp=>0.82,
+            PenetrationHoleKind.SmallKinetic=>0.42,
+            PenetrationHoleKind.ExitBlowout=>0.50,
+            _=>0.70
+        };
+    }
+
+    public static double GlowOuterMult(PenetrationHoleKind kind)=>kind switch
+    {
+        PenetrationHoleKind.HeatJet=>1.48,
+        PenetrationHoleKind.LargeApfsds=>1.45,
+        PenetrationHoleKind.HeavyAp=>1.42,
+        PenetrationHoleKind.SmallKinetic=>1.28,
+        PenetrationHoleKind.ExitBlowout=>1.35,
+        _=>1.40
+    };
+
+    public static double ScorchOuterMult(PenetrationHoleKind kind)=>kind switch
+    {
+        PenetrationHoleKind.HeatJet=>2.65,
+        PenetrationHoleKind.LargeApfsds=>2.45,
+        PenetrationHoleKind.HeavyAp=>2.35,
+        PenetrationHoleKind.SmallKinetic=>1.75,
+        PenetrationHoleKind.ExitBlowout=>1.90,
+        _=>2.20
+    };
+
+    public static GlowColorState EvalGlowColor(double heat,double intensityScale)
+    {
+        double h=double.IsFinite(heat)?Math.Clamp(heat,0.0,1.0):0.0;
+        double sc=double.IsFinite(intensityScale)?Math.Clamp(intensityScale,0.2,2.0):1.0;
+
+        static GlowColorState Lerp(double t,double r0,double g0,double b0,double a0,double r1,double g1,double b1,double a1,float hn)
+        {
+            double k=Math.Clamp(t,0.0,1.0);
+            return new GlowColorState(
+                (float)(r0+(r1-r0)*k),
+                (float)(g0+(g1-g0)*k),
+                (float)(b0+(b1-b0)*k),
+                (float)(a0+(a1-a0)*k),
+                hn);
+        }
+
+        if(h>=0.60)
+            return Lerp((h-0.60)/0.40,1.00*3.8*sc,0.30*3.8*sc,0.035*3.8*sc,0.94,1.00*6.2*sc,0.62*6.2*sc,0.16*6.2*sc,0.96,(float)h);
+        if(h>=0.25)
+            return Lerp((h-0.25)/0.35,0.95*1.7*sc,0.09*1.7*sc,0.012*1.7*sc,0.86,1.00*3.8*sc,0.30*3.8*sc,0.035*3.8*sc,0.94,(float)h);
+        if(h>=0.06)
+            return Lerp((h-0.06)/0.19,0.45*0.55*sc,0.025*0.55*sc,0.005*0.55*sc,0.65,0.95*1.7*sc,0.09*1.7*sc,0.012*1.7*sc,0.86,(float)h);
+        return Lerp(h/0.06,0.045,0.038,0.035,0.45,0.45*0.55*sc,0.025*0.55*sc,0.005*0.55*sc,0.65,(float)h);
+    }
 }
 
 /// <summary>0.7.1: Maps a pre-dent surface point onto the deformed mesh using barycentric interpolation of vertex displacements.</summary>
@@ -936,7 +1525,8 @@ public static class BlastEffectFilter
         string k=(kind??"").Trim().ToLowerInvariant();
         double hScale=double.IsFinite(heatScale)?Math.Clamp(heatScale,0.0,1.0):0.35;
         int heCap=Math.Clamp(maxHeDents,0,16);
-        if(k=="era"||k=="aphe")return new BlastDentDecision(true,0.0,0);
+        if(k=="era")return new BlastDentDecision(true,0.0,0);
+        if(k=="aphe")return new BlastDentDecision(false,Math.Max(hScale,0.55),Math.Min(heCap,2));
         if(k=="heat")return new BlastDentDecision(false,hScale,hScale>0&&heCap>0?1:0);
         if(visualOnly&&k!="hesh"&&k!="he"&&k!="")return new BlastDentDecision(true,0.0,0);
         return new BlastDentDecision(false,1.0,heCap);

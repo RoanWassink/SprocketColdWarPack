@@ -321,4 +321,55 @@ public sealed partial class Runtime
         }
         return false;
     }
+
+    private bool RemoveTrackWheelArmourInPlace(Tracked t,long root,int trackVuid,int wheelVuid,int rodVuid,int mountVuid,Vector3 centerW,double radiusM)
+    {
+        var p=Plugin.Instance;
+        if(!p.EnableRouteA.Value||!p.ArmourUpdateMode.Value.Equals("InPlace",StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool removed=false;
+        if(wheelVuid!=0)removed|=RemovePartArmourInPlace(t,root,wheelVuid);
+        if(rodVuid!=0&&rodVuid!=wheelVuid)removed|=RemovePartArmourInPlace(t,root,rodVuid);
+        if(removed)return true;
+
+        var idx=GetOrBuildArmourIndex(t,root);
+        if(idx==null||!idx.Valid)return false;
+
+        double reach=Math.Clamp(radiusM,0.10,0.85)*1.18;
+        double reachSq=reach*reach;
+        var csTf=idx.CS.transform;
+        int deg=0;
+
+        void TryCandidateVuid(int candVuid)
+        {
+            if(candVuid==0||!idx.ByVuid.TryGetValue(candVuid,out var tris)||tris.Count==0)return;
+            for(int i=0;i<tris.Count;i++)
+            {
+                var (mi,off)=tris[i];
+                var mref=idx.Meshes[mi];
+                int a=mref.Tris[off],b=mref.Tris[off+1],c=mref.Tris[off+2];
+                if(InPlaceArmour.IsDegenerate(a,b,c))continue;
+                if(a<0||b<0||c<0||a>=mref.Verts.Length||b>=mref.Verts.Length||c>=mref.Verts.Length)continue;
+                var tf=mref.Tf!=null?mref.Tf:csTf;
+                if(tf==null)continue;
+                Vector3 va=mref.Verts[a],vb=mref.Verts[b],vc=mref.Verts[c];
+                Vector3 cenL=new((va.x+vb.x+vc.x)/3f,(va.y+vb.y+vc.y)/3f,(va.z+vb.z+vc.z)/3f);
+                Vector3 cenW=tf.TransformPoint(cenL);
+                if((cenW-centerW).sqrMagnitude>reachSq)continue;
+                if(DegenerateNative(mref.Tris,off,mi,idx.MainBackups))deg++;
+                if(mref.BvhTris!=null)DegenerateNative(mref.BvhTris,off,mi,idx.BvhBackups);
+            }
+        }
+
+        if(trackVuid!=0)TryCandidateVuid(trackVuid);
+        if(mountVuid!=0&&mountVuid!=trackVuid)TryCandidateVuid(mountVuid);
+        if(deg>0)
+        {
+            State.SetExcluded(root,trackVuid!=0?trackVuid:mountVuid,true);
+            if(p.DetailedLogging.Value)
+                Plugin.Info($"[ARMOUR] InPlace wheel spatial vuid={trackVuid}: degenerated {deg} tris near wheel");
+        }
+        return deg>0;
+    }
 }

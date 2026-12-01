@@ -116,8 +116,9 @@ Turn any plate structure into **camo nets, canvas tarps, rubber mudflaps, or hin
 
 <!-- SCREENSHOT: visual-effects.png (muzzle blast and smoke in game) -->
 
-### Orders for your allies
+### Orders and Tactical AI
 
+- **Tactical AI.** Analyses each AI tank at spawn (six roles: *Heavy Brawler*, *Hull-Down MBT*, *Light Flanker / Wheeled*, *IFV*, *Casemate Sniper*, *Peek-a-Boom*), handles hull-down positioning, armour angling, flanking, target switching against flankers, and adapts over-capacity ammo/autoloader setups.
 - **AI Orders.** Give quick orders to your AI allies (move, follow, halt, attack, retreat), or plan them on a map.
 
 <!-- SCREENSHOT: ai-orders-map.png (the order panel and the map in a battle) -->
@@ -134,23 +135,24 @@ Every mod has a folder in [`mods`](mods) with its own page: what it does, its se
 
 | Mod | Version | In short |
 |---|---|---|
-| [Expanded Ballistics](mods/ExpandedBallistics) | 0.22.112 | Shells, armour, reactive armour, guided missiles, combat report |
-| [Plate Destruction](mods/PlateDestruction) | 1.0.2 | Destructible armour plates, blast dents, holes, and torn edges |
-| [Thermal Sight](mods/ThermalSight) | 0.5.6 | Night vision and thermal sights, searchlight, rangefinders |
+| [Expanded Ballistics](mods/ExpandedBallistics) | 0.22.120 | Shells, armour, reactive armour, guided missiles, combat report |
+| [Plate Destruction](mods/PlateDestruction) | 1.1.6 | Destructible armour plates, 3D holes, gun/wheel/module destruction |
+| [Thermal Sight](mods/ThermalSight) | 0.5.7 | Night vision and thermal sights, searchlight, rangefinders |
 | [Gun Sights](mods/GunSights) | 0.3.0 | 33 period gunner's sights |
 | [Carousel Autoloader](mods/CarouselAutoloader) | 0.3.6 | Bustle, semi, revolver and belt-fed loaders, carousel |
-| [Hydropneumatic](mods/Hydropneumatic) | 0.4.4 | Adjustable suspension |
+| [Hydropneumatic](mods/Hydropneumatic) | 0.5.2 | Adjustable pitch & roll suspension with auto-level |
 | [Oscillating Turret](mods/OscillatingTurret) | 0.3.1 | Tilting turret and heavy trunnion mount |
 | [Stabilization](mods/Stabilization) | 0.7.4 | Gun stabiliser |
 | [Engine Expansion](mods/EngineExpansion) | 0.7.4 | Diesel and gas turbine engines, power pack |
 | [Freeform Fuel Tank](mods/FreeformFuelTank) | 0.1.4 | Shapeable freeform fuel tank with automatic volume & mass |
 | [Wheeled Vehicles](mods/WheeledVehicles) | 0.4.3 | Real 4x4–10x10 wheeled chassis, per-axle steering & air-tyre wheels |
 | [Smoke Launchers](mods/SmokeLaunchers) | 0.2.5 | Smoke launcher bank |
-| [Telescopic Mast](mods/TelescopicMast) | 0.9.9 | Mast, hinge, turntable, signal editor |
+| [Telescopic Mast](mods/TelescopicMast) | 0.9.10 | Mast, hinge, turntable, signal editor |
 | [Emitter](mods/Emitter) | 0.1.3 | Ejected shell casings |
 | [Cupolas](mods/Cupolas) | 0.1.0 | Modern commander's cupolas and T-90A driver hatch |
 | [Floppy Parts](mods/FloppyParts) | 0.3.10 | Cloth, rubber and hinged plate motion + custom plate materials |
 | [Visual Effects](mods/VisualEffects) | 0.5.4 | Muzzle blast, smoke, lamps |
+| [Tactical AI](mods/TacticalAI) | 0.1.5 | Role-aware AI tank combat tactics & ammo adaptation |
 | [AI Orders](mods/AIOrders) | 0.5.4 | Orders and map for AI allies |
 | [Cold War Expansion Pack](mods/ColdWarExpansionPack) | 0.2.0 | Three Cold War eras |
 | [Keybinds](mods/Keybinds) | 0.1.10 | Key menu for all mods |
@@ -162,7 +164,7 @@ Some mods need others to work: Thermal Sight, Hydropneumatic, Smoke Launchers, T
 ## How to install
 
 1. **Install the mod loader.** The pack runs on BepInEx 6. Use the **Sprocket Mod Loader** by Hans21223, which installs the right BepInEx version with a fix for Sprocket: <https://github.com/Hans21223/Sprocket-Mod-Loader>. The "Easy install" with the Mod Manager is the simplest way. It is a separate project and not part of this pack. Start the game once afterwards, so it can set itself up. The first start takes a while.
-2. **Install the pack.** Download `SprocketColdWarPack-v1.4.1.zip` from the [Releases](../../releases) page and extract it into the Sprocket game folder (the folder with `Sprocket.exe`). Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
+2. **Install the pack.** Download `SprocketColdWarPack-v1.5.0.zip` from the [Releases](../../releases) page and extract it into the Sprocket game folder (the folder with `Sprocket.exe`). Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
 3. **Start the game.** Settings are in the folder `BepInEx\config`. They are created at the first start. The mods that need keys do not choose them for you: set your own in the game's Settings screen, under Controls.
 
 To remove a mod, delete its `SprocketXxx` folder in `BepInEx\plugins`. If you update by extracting a newer zip over an older one, your edited settings files are overwritten, so keep a copy.

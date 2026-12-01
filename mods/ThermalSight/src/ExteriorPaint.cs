@@ -23,8 +23,8 @@ internal static class ExteriorPaint
     private static void EnsurePaintFactory()
     {
         if (paintFactory != null) return;
-        paintBase = Neutral("Exterior housing base", Color.white, false);
-        paintArm = Neutral("Exterior housing surface", new Color(1f, .5f, 0f, 1f), true);
+        paintBase = Neutral("Exterior housing base", new Color(0.447f, 0.463f, 0.478f, 1f), false);
+        paintArm = Neutral("Exterior housing surface", new Color(1f, 0.52f, 0.12f, 1f), true);
         paintNormal = Neutral("Exterior housing normal", new Color(.5f, .5f, 1f, 1f), true);
         // VehicleLit: paint weight = DPM.b. A blue mask enables the native exterior camo.
         paintDpm = Neutral("Exterior housing paint mask", new Color(0f, 0f, 1f, 1f), true);

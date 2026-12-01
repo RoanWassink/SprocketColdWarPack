@@ -1029,3 +1029,430 @@ public static class RimCapBuilder
         return data.Tris.Count>0?data:null;
     }
 }
+
+/// <summary>1.0.4/1.0.5: Descriptor for one 3-band rough/molten steel tunnel wall through a penetrated armor plate or barrel wall.</summary>
+public readonly struct ChannelTunnelSpec
+{
+    public readonly V3 OuterCenter,InnerCenter,ShotDir,OuterNormal,InnerNormal;
+    public readonly double RadiusM,RaggedAmp,DepthRoughness;
+    public readonly SplashCrownSpec OuterCrown,InnerCrown;
+    public readonly uint Seed;
+    public ChannelTunnelSpec(V3 outerCenter,V3 innerCenter,V3 shotDir,V3 outerNormal,V3 innerNormal,double radiusM,double raggedAmp,uint seed)
+        :this(outerCenter,innerCenter,shotDir,outerNormal,innerNormal,radiusM,raggedAmp,seed,default,default,Math.Max(0.05,raggedAmp*0.45)){}
+    public ChannelTunnelSpec(
+        V3 outerCenter,
+        V3 innerCenter,
+        V3 shotDir,
+        V3 outerNormal,
+        V3 innerNormal,
+        double radiusM,
+        double raggedAmp,
+        uint seed,
+        SplashCrownSpec outerCrown,
+        SplashCrownSpec innerCrown,
+        double depthRoughness)
+    {
+        OuterCenter=outerCenter;InnerCenter=innerCenter;ShotDir=shotDir;
+        OuterNormal=outerNormal;InnerNormal=innerNormal;RadiusM=radiusM;RaggedAmp=raggedAmp;Seed=seed;
+        OuterCrown=outerCrown;InnerCrown=innerCrown;DepthRoughness=Math.Clamp(depthRoughness,0.0,0.25);
+    }
+}
+
+/// <summary>1.0.4/1.0.5: Builds a 3-band rough/molten steel tunnel wall joining the entry splash crown seamlessly to the inner skin or exit blowout.</summary>
+public static class ChannelTunnelBuilder
+{
+    public static RimCapData? Build(IReadOnlyList<ChannelTunnelSpec> specs,SubdivMesh sm,int segments=24)
+    {
+        if(specs.Count==0||sm.Basis.Count==0)return null;
+        const int Bands=3;
+        int segs=Math.Clamp(segments,12,36);
+        bool hasTan=sm.Tangents.Count==sm.Basis.Count;
+        bool hasUv=sm.UV.Count==sm.Basis.Count;
+        bool hasUv2=sm.UV2.Count==sm.Basis.Count;
+        bool hasCol=sm.Colors.Count==sm.Basis.Count;
+
+        var ringColors=new[]
+        {
+            new Col32(105,92,82,255),
+            new Col32(54,50,48,255),
+            new Col32(58,54,52,255),
+            new Col32(82,76,72,255)
+        };
+
+        var data=new RimCapData();
+        for(int si=0;si<specs.Count;si++)
+        {
+            var sp=specs[si];
+            if(!(sp.RadiusM>1e-4))continue;
+            var d=VM.Norm(sp.ShotDir,new V3(0,0,1));
+            double span=VM.Dot(VM.Sub(sp.InnerCenter,sp.OuterCenter),d);
+            if(span<0.0015)continue;
+
+            var up=Math.Abs(d.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
+            var u=VM.Norm(VM.Cross(up,d),new V3(1,0,0));
+            var v=VM.Norm(VM.Cross(d,u),new V3(0,0,1));
+            var nOut=VM.Norm(sp.OuterNormal,d);
+            var nIn=VM.Norm(sp.InnerNormal,d);
+            double dDotOut=VM.Dot(d,nOut);
+            double dDotIn=VM.Dot(d,nIn);
+            bool trimOut=Math.Abs(dDotOut)>=0.12;
+            bool trimIn=Math.Abs(dDotIn)>=0.12;
+            double amp=Math.Clamp(sp.RaggedAmp,0.0,0.45);
+            double maxTrim=sp.RadiusM*6.5;
+
+            V3 outLiftDir=default,outDownDir=u,inLiftDir=default,inDownDir=u;
+            double outOblSin=0,inOblSin=0;
+            if(sp.OuterCrown.HasCrown)
+                PenetrationHoleMath.BuildChannelFrame(d,VM.Mul(nOut,-1.0),out _,out _,out _,out _,out outLiftDir,out outDownDir,out outOblSin);
+            if(sp.InnerCrown.HasCrown)
+                PenetrationHoleMath.BuildChannelFrame(d,nIn,out _,out _,out _,out _,out inLiftDir,out inDownDir,out inOblSin);
+
+            var rings=new V3[Bands+1,segs];
+            var rads=new V3[segs];
+            for(int i=0;i<segs;i++)
+            {
+                double ang=2.0*Math.PI*i/segs;
+                var rad=VM.Add(VM.Mul(u,Math.Cos(ang)),VM.Mul(v,Math.Sin(ang)));
+                rads[i]=rad;
+                double rEff=PenetrationHoleMath.RaggedChannelRadius(sp.RadiusM,amp,ang,sp.Seed);
+                var ringOff=VM.Mul(rad,rEff);
+                var base0=VM.Add(sp.OuterCenter,ringOff);
+                double t0=trimOut?Math.Clamp(-VM.Dot(ringOff,nOut)/dDotOut,-maxTrim,maxTrim):0.0;
+                double t1=trimIn?Math.Clamp(VM.Dot(VM.Sub(sp.InnerCenter,base0),nIn)/dDotIn,t0+0.004,span+maxTrim):span;
+                if(t1<t0+0.004)t1=t0+0.004;
+
+                var pEntry=VM.Add(base0,VM.Mul(d,t0));
+                if(sp.OuterCrown.HasCrown)
+                {
+                    double lift=PenetrationHoleMath.EvalSplashCrown(sp.OuterCrown,1.0,ang,outOblSin,VM.Dot(rad,outDownDir),out double flare);
+                    pEntry=VM.Add(pEntry,VM.Add(VM.Mul(outLiftDir,lift),VM.Mul(rad,flare)));
+                }
+                rings[0,i]=pEntry;
+
+                var pExit=VM.Add(base0,VM.Mul(d,t1));
+                if(sp.InnerCrown.HasCrown)
+                {
+                    double lift=PenetrationHoleMath.EvalSplashCrown(sp.InnerCrown,1.0,ang,inOblSin,VM.Dot(rad,inDownDir),out double flare);
+                    pExit=VM.Add(pExit,VM.Add(VM.Mul(inLiftDir,lift),VM.Mul(rad,flare)));
+                }
+                rings[Bands,i]=pExit;
+
+                for(int r=1;r<Bands;r++)
+                {
+                    double f=r/(double)Bands;
+                    double tR=t0+(t1-t0)*f;
+                    double neck=r==1?0.97:0.98;
+                    uint ribSeed=sp.Seed^(r==1?0x243F6A88u:0x85A308D3u);
+                    double rib=DentMath.AngularNoise(ribSeed,ang*2.0);
+                    double rMid=rEff*Math.Clamp(neck+Math.Min(0.05,sp.DepthRoughness)*rib,0.90,1.04);
+                    rings[r,i]=VM.Add(VM.Add(sp.OuterCenter,VM.Mul(d,tR)),VM.Mul(rad,rMid));
+                }
+            }
+
+            double circumStep=2.0*Math.PI*sp.RadiusM/segs;
+            for(int r=0;r<Bands;r++)
+            {
+                float v0Coord=(float)(span*(r/(double)Bands)*2.0);
+                float v1Coord=(float)(span*((r+1)/(double)Bands)*2.0);
+                var c0=ringColors[r];
+                var c1=ringColors[r+1];
+
+                for(int i=0;i<segs;i++)
+                {
+                    int j=(i+1)%segs;
+                    V3 a0=rings[r,i],b0=rings[r,j],b1=rings[r+1,j],a1=rings[r+1,i];
+                    var midInward=VM.Norm(VM.Mul(VM.Add(rads[i],rads[j]),-1.0),VM.Mul(rads[i],-1.0));
+                    var raw=VM.Cross(VM.Sub(b0,a0),VM.Sub(a1,a0));
+                    bool flip=VM.Dot(raw,midInward)<0;
+                    var qn=VM.Norm(flip?VM.Mul(raw,-1.0):raw,midInward);
+
+                    int vi=data.Verts.Count;
+                    data.Verts.Add(a0);data.Verts.Add(b0);data.Verts.Add(b1);data.Verts.Add(a1);
+                    data.Normals.Add(qn);data.Normals.Add(qn);data.Normals.Add(qn);data.Normals.Add(qn);
+
+                    if(hasUv)
+                    {
+                        float u0=(float)(i*circumStep*2.0),u1=(float)((i+1)*circumStep*2.0);
+                        data.UV.Add(new V2(u0,v0Coord));data.UV.Add(new V2(u1,v0Coord));
+                        data.UV.Add(new V2(u1,v1Coord));data.UV.Add(new V2(u0,v1Coord));
+                    }
+                    if(hasUv2)for(int k=0;k<4;k++)data.UV2.Add(new V2(0,0));
+                    if(hasTan)
+                    {
+                        var tan=new V4(d.X,d.Y,d.Z,1f);
+                        for(int k=0;k<4;k++)data.Tangents.Add(tan);
+                    }
+                    if(hasCol)
+                    {
+                        data.Colors.Add(c0);data.Colors.Add(c0);data.Colors.Add(c1);data.Colors.Add(c1);
+                    }
+
+                    if(!flip)
+                    {
+                        data.Tris.Add(vi);data.Tris.Add(vi+1);data.Tris.Add(vi+2);
+                        data.Tris.Add(vi);data.Tris.Add(vi+2);data.Tris.Add(vi+3);
+                    }
+                    else
+                    {
+                        data.Tris.Add(vi);data.Tris.Add(vi+2);data.Tris.Add(vi+1);
+                        data.Tris.Add(vi);data.Tris.Add(vi+3);data.Tris.Add(vi+2);
+                    }
+                }
+            }
+        }
+        return data.Tris.Count>0?data:null;
+    }
+
+    /// <summary>1.0.6: Builds a standalone smooth-shaded dark charred-steel bore mesh with UV.Y in [0, 1] for depth darkening inside thick/solid-block armor.</summary>
+    public static GlowRingMeshData? BuildDarkBoreMesh(ChannelTunnelSpec sp,int segments=28)
+    {
+        if(!(sp.RadiusM>1e-4))return null;
+        var d=VM.Norm(sp.ShotDir,new V3(0,0,1));
+        double span=VM.Dot(VM.Sub(sp.InnerCenter,sp.OuterCenter),d);
+        if(span<0.0015)return null;
+
+        const int Bands=3;
+        int segs=Math.Clamp(segments,16,48);
+        int stride=segs+1;
+
+        var up=Math.Abs(d.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
+        var u=VM.Norm(VM.Cross(up,d),new V3(1,0,0));
+        var v=VM.Norm(VM.Cross(d,u),new V3(0,0,1));
+        var nOut=VM.Norm(sp.OuterNormal,d);
+        var nIn=VM.Norm(sp.InnerNormal,d);
+        double dDotOut=VM.Dot(d,nOut);
+        double dDotIn=VM.Dot(d,nIn);
+        bool trimOut=Math.Abs(dDotOut)>=0.12;
+        bool trimIn=Math.Abs(dDotIn)>=0.12;
+        double amp=Math.Clamp(sp.RaggedAmp,0.0,0.45);
+        double maxTrim=sp.RadiusM*6.5;
+
+        V3 outLiftDir=default,outDownDir=u,inLiftDir=default,inDownDir=u;
+        double outOblSin=0,inOblSin=0;
+        if(sp.OuterCrown.HasCrown)
+            PenetrationHoleMath.BuildChannelFrame(d,VM.Mul(nOut,-1.0),out _,out _,out _,out _,out outLiftDir,out outDownDir,out outOblSin);
+        if(sp.InnerCrown.HasCrown)
+            PenetrationHoleMath.BuildChannelFrame(d,nIn,out _,out _,out _,out _,out inLiftDir,out inDownDir,out inOblSin);
+
+        var verts=new V3[(Bands+1)*stride];
+        var norms=new V3[(Bands+1)*stride];
+        var uvs=new V2[(Bands+1)*stride];
+
+        for(int i=0;i<=segs;i++)
+        {
+            int si=i%segs;
+            double ang=2.0*Math.PI*si/segs;
+            var rad=VM.Add(VM.Mul(u,Math.Cos(ang)),VM.Mul(v,Math.Sin(ang)));
+            var inward=VM.Mul(rad,-1.0);
+            double rEff=PenetrationHoleMath.RaggedChannelRadius(sp.RadiusM,amp,ang,sp.Seed);
+            var ringOff=VM.Mul(rad,rEff);
+            var base0=VM.Add(sp.OuterCenter,ringOff);
+            double t0=trimOut?Math.Clamp(-VM.Dot(ringOff,nOut)/dDotOut,-maxTrim,maxTrim):0.0;
+            double t1=trimIn?Math.Clamp(VM.Dot(VM.Sub(sp.InnerCenter,base0),nIn)/dDotIn,t0+0.004,span+maxTrim):span;
+            if(t1<t0+0.004)t1=t0+0.004;
+            float uCoord=(float)i/segs;
+
+            var pEntry=VM.Add(base0,VM.Mul(d,t0));
+            if(sp.OuterCrown.HasCrown)
+            {
+                double lift=PenetrationHoleMath.EvalSplashCrown(sp.OuterCrown,1.0,ang,outOblSin,VM.Dot(rad,outDownDir),out double flare);
+                pEntry=VM.Add(pEntry,VM.Add(VM.Mul(outLiftDir,lift),VM.Mul(rad,flare)));
+            }
+            verts[i]=pEntry;
+            norms[i]=inward;
+            uvs[i]=new V2(uCoord,0f);
+
+            var pExit=VM.Add(base0,VM.Mul(d,t1));
+            if(sp.InnerCrown.HasCrown)
+            {
+                double lift=PenetrationHoleMath.EvalSplashCrown(sp.InnerCrown,1.0,ang,inOblSin,VM.Dot(rad,inDownDir),out double flare);
+                pExit=VM.Add(pExit,VM.Add(VM.Mul(inLiftDir,lift),VM.Mul(rad,flare)));
+            }
+            int exitIdx=Bands*stride+i;
+            verts[exitIdx]=pExit;
+            norms[exitIdx]=inward;
+            uvs[exitIdx]=new V2(uCoord,1f);
+
+            for(int r=1;r<Bands;r++)
+            {
+                double f=r/(double)Bands;
+                double tR=t0+(t1-t0)*f;
+                double neck=r==1?0.97:0.98;
+                uint ribSeed=sp.Seed^(r==1?0x243F6A88u:0x85A308D3u);
+                double rib=DentMath.AngularNoise(ribSeed,ang*2.0);
+                double rMid=rEff*Math.Clamp(neck+Math.Min(0.05,sp.DepthRoughness)*rib,0.90,1.04);
+                int idx=r*stride+i;
+                verts[idx]=VM.Add(VM.Add(sp.OuterCenter,VM.Mul(d,tR)),VM.Mul(rad,rMid));
+                norms[idx]=inward;
+                uvs[idx]=new V2(uCoord,(float)f);
+            }
+        }
+
+        var tris=new int[Bands*segs*6];
+        int ti=0;
+        for(int r=0;r<Bands;r++)
+        {
+            for(int i=0;i<segs;i++)
+            {
+                int a0=r*stride+i,b0=r*stride+i+1;
+                int a1=(r+1)*stride+i,b1=(r+1)*stride+i+1;
+                var midIn=VM.Norm(VM.Add(norms[a0],norms[b0]),norms[a0]);
+                var raw=VM.Cross(VM.Sub(verts[b0],verts[a0]),VM.Sub(verts[a1],verts[a0]));
+                bool flip=VM.Dot(raw,midIn)<0;
+                if(!flip)
+                {
+                    tris[ti++]=a0;tris[ti++]=b0;tris[ti++]=b1;
+                    tris[ti++]=a0;tris[ti++]=b1;tris[ti++]=a1;
+                }
+                else
+                {
+                    tris[ti++]=a0;tris[ti++]=a1;tris[ti++]=b1;
+                    tris[ti++]=a0;tris[ti++]=b1;tris[ti++]=b0;
+                }
+            }
+        }
+        return new GlowRingMeshData(verts,norms,uvs,tris);
+    }
+}
+
+/// <summary>1.0.5: Pure managed mesh buffers for open 3D molten-glow and scorch rings draped over a penetration splash crown.</summary>
+public sealed class GlowRingMeshData
+{
+    public readonly V3[] Verts,Normals;
+    public readonly V2[] UV;
+    public readonly int[] Tris;
+    public GlowRingMeshData(V3[] verts,V3[] normals,V2[] uv,int[] tris)
+    {
+        Verts=verts;Normals=normals;UV=uv;Tris=tris;
+    }
+}
+
+/// <summary>1.0.5: Builds open annular 3D meshes (u &gt;= 0.98) for glowing molten rims and outer blast scorch halos without ever blocking hole see-through.</summary>
+public static class GlowRingMeshBuilder
+{
+    public static GlowRingMeshData BuildGlowRing(
+        V3 faceCenter,
+        V3 shotDir,
+        V3 outwardNormal,
+        double holeRadiusLocal,
+        double raggedAmp,
+        SplashCrownSpec crown,
+        double outerMult,
+        double surfaceBiasLocal,
+        int segments=28)
+    {
+        double mOut=Math.Clamp(outerMult,1.15,2.2);
+        var uRings=new[]{0.98,1.00,1.00+(mOut-1.00)*0.42,mOut};
+        var vCoords=new[]{0.12f,0.00f,0.45f,1.00f};
+        double tuck=Math.Min(0.004,holeRadiusLocal*0.12);
+        var liftOffsets=new[]{-tuck,0.0,0.0,0.0};
+        return BuildAnnulus(faceCenter,shotDir,outwardNormal,holeRadiusLocal,raggedAmp,crown,uRings,vCoords,liftOffsets,surfaceBiasLocal,segments);
+    }
+
+    public static GlowRingMeshData BuildScorchRing(
+        V3 faceCenter,
+        V3 shotDir,
+        V3 outwardNormal,
+        double holeRadiusLocal,
+        double raggedAmp,
+        SplashCrownSpec crown,
+        double outerMult,
+        double surfaceBiasLocal,
+        int segments=28)
+    {
+        double mOut=Math.Clamp(outerMult,1.35,3.5);
+        double span=mOut-1.04;
+        var uRings=new[]{1.04,1.04+0.22*span,1.04+0.58*span,mOut};
+        var vCoords=new[]{0.00f,0.25f,0.60f,1.00f};
+        var liftOffsets=new[]{0.0,0.0,0.0,0.0};
+        return BuildAnnulus(faceCenter,shotDir,outwardNormal,holeRadiusLocal,raggedAmp,crown,uRings,vCoords,liftOffsets,surfaceBiasLocal*0.65,segments);
+    }
+
+    private static GlowRingMeshData BuildAnnulus(
+        V3 faceCenter,
+        V3 shotDir,
+        V3 outwardNormal,
+        double holeRadiusLocal,
+        double raggedAmp,
+        SplashCrownSpec crown,
+        double[] uRings,
+        float[] vCoords,
+        double[] liftOffsets,
+        double surfaceBiasLocal,
+        int segments)
+    {
+        int segs=Math.Clamp(segments,16,48);
+        int ringCount=uRings.Length;
+        int stride=segs+1;
+        PenetrationHoleMath.BuildChannelFrame(shotDir,outwardNormal,out var d,out var basisU,out var basisV,out var outN,out var liftDir,out var downDir,out double obliqueSin);
+
+        double dDotOut=VM.Dot(d,outN);
+        bool trimOut=Math.Abs(dDotOut)>=0.12;
+        double maxTrim=holeRadiusLocal*6.5;
+        double amp=Math.Clamp(raggedAmp,0.0,0.45);
+        double bias=Math.Max(0.0002,surfaceBiasLocal);
+
+        var verts=new V3[ringCount*stride];
+        var norms=new V3[ringCount*stride];
+        var uvs=new V2[ringCount*stride];
+
+        for(int i=0;i<=segs;i++)
+        {
+            int si=i%segs;
+            double ang=2.0*Math.PI*si/segs;
+            var rad=VM.Add(VM.Mul(basisU,Math.Cos(ang)),VM.Mul(basisV,Math.Sin(ang)));
+            double rEff=PenetrationHoleMath.RaggedChannelRadius(holeRadiusLocal,amp,ang,crown.Seed);
+            double downDot=VM.Dot(rad,downDir);
+            float uCoord=(float)i/segs;
+
+            for(int r=0;r<ringCount;r++)
+            {
+                double uVal=uRings[r];
+                var ringOff=VM.Mul(rad,rEff*uVal);
+                double t0=trimOut?Math.Clamp(-VM.Dot(ringOff,outN)/dDotOut,-maxTrim,maxTrim):0.0;
+                var p=VM.Add(VM.Add(faceCenter,ringOff),VM.Mul(d,t0));
+                if(crown.HasCrown)
+                {
+                    double lift=PenetrationHoleMath.EvalSplashCrown(crown,Math.Max(1.0,uVal),ang,obliqueSin,downDot,out double flare);
+                    p=VM.Add(p,VM.Add(VM.Mul(liftDir,lift+liftOffsets[r]),VM.Mul(rad,flare)));
+                }
+                else if(Math.Abs(liftOffsets[r])>1e-7)
+                {
+                    p=VM.Add(p,VM.Mul(liftDir,liftOffsets[r]));
+                }
+                double ringBias=r==0&&liftOffsets[0]<0?bias*0.45:bias;
+                p=VM.Add(p,VM.Mul(outN,ringBias));
+
+                int idx=r*stride+i;
+                verts[idx]=p;
+                norms[idx]=r==0&&liftOffsets[0]<0?VM.Norm(VM.Sub(outN,VM.Mul(rad,0.6)),outN):outN;
+                uvs[idx]=new V2(uCoord,vCoords[r]);
+            }
+        }
+
+        var tris=new int[(ringCount-1)*segs*6];
+        int ti=0;
+        for(int r=0;r<ringCount-1;r++)
+        {
+            for(int i=0;i<segs;i++)
+            {
+                int a0=r*stride+i,b0=r*stride+i+1;
+                int a1=(r+1)*stride+i,b1=(r+1)*stride+i+1;
+                var raw=VM.Cross(VM.Sub(verts[b0],verts[a0]),VM.Sub(verts[a1],verts[a0]));
+                bool flip=VM.Dot(raw,outN)<0;
+                if(!flip)
+                {
+                    tris[ti++]=a0;tris[ti++]=b0;tris[ti++]=b1;
+                    tris[ti++]=a0;tris[ti++]=b1;tris[ti++]=a1;
+                }
+                else
+                {
+                    tris[ti++]=a0;tris[ti++]=a1;tris[ti++]=b1;
+                    tris[ti++]=a0;tris[ti++]=b1;tris[ti++]=b0;
+                }
+            }
+        }
+
+        return new GlowRingMeshData(verts,norms,uvs,tris);
+    }
+}

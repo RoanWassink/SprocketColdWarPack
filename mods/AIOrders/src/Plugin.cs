@@ -34,6 +34,7 @@ public sealed class Plugin : BasePlugin
         Instance = this;
         detailedLogging = Config.Bind("Diagnostics", "DetailedLogging", false,"Verbose trace lines for testing. Warnings and errors are always logged.");
         mapRedrawFps = Config.Bind("Map", "RedrawFps", 12, new ConfigDescription("Map redraws per second; pan, zoom and selection also invalidate immediately.", new AcceptableValueRange<int>(1, 30)));
+        ModSettingsBridge.Register(mapRedrawFps, detailedLogging);
         OrdersHost.Stopped = false;
         using var file = File.OpenRead(Path.Combine(Paths.GameRootPath, "GameAssembly.dll"));
         using var sha = SHA256.Create();

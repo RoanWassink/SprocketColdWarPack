@@ -84,14 +84,20 @@ internal static class ReleaseProfiles
             ["he"]=("HE",new[]{"HE (native blast experiment)"}),
             ["heat"]=("HEAT / HEAT-FS",new[]{"HEAT (jet proxy experiment)"}),
             ["hesh"]=("HESH",new[]{"HESH (spall proxy experiment)"}),
+            ["aphe"]=("APHE",new[]{"APHE (enhanced spall)"}),
             ["atgm_konkurs_test"]=("SACLOS ATGM",new[]{"Konkurs-like ATGM","Konkurs-like ATGM (TEST)"}),
             ["atgm_mclos_test"]=("MCLOS ATGM",new[]{"MCLOS keyboard ATGM","MCLOS keyboard ATGM (TEST)"})
         };
+        var renamedLabels=new Dictionary<string,(string Old,string New)>(StringComparer.Ordinal);
         foreach(var entry in entries)
-            if(labelUpdates.TryGetValue(entry!["id"]!.GetValue<string>(),out var update) &&
-                update.Old.Contains(entry["label"]!.GetValue<string>()) &&
+        {
+            var id=entry!["id"]!.GetValue<string>();
+            var currentLabel=entry["label"]!.GetValue<string>();
+            if(labelUpdates.TryGetValue(id,out var update) &&
+                update.Old.Contains(currentLabel) &&
                 !entries.Any(other=>other!=entry&&string.Equals(other!["label"]!.GetValue<string>(),update.Label,StringComparison.OrdinalIgnoreCase)))
-            {entry["label"]=update.Label;changed=true;}
+            {entry["label"]=update.Label;renamedLabels[id]=(currentLabel,update.Label);changed=true;}
+        }
         if(!changed)return false;
         var json=root.ToJsonString(new JsonSerializerOptions{WriteIndented=true});
         _=ShellProfiles.Parse(json);
@@ -101,7 +107,39 @@ internal static class ReleaseProfiles
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{File.WriteAllText(temp,json);File.Move(temp,path,true);}
         finally{if(File.Exists(temp))File.Delete(temp);}
+        if(renamedLabels.Count>0)SyncAuthoringLabels(path,renamedLabels);
         return true;
+    }
+    private static void SyncAuthoringLabels(string runtimePath,Dictionary<string,(string Old,string New)> renamedLabels)
+    {
+        try
+        {
+            var dir=Path.GetDirectoryName(runtimePath);
+            if(string.IsNullOrEmpty(dir)||!string.Equals(Path.GetFileName(runtimePath),"sprocket.expandedballistics.shells.json",StringComparison.OrdinalIgnoreCase))return;
+            var authoringPath=Path.Combine(dir,"sprocket.expandedballistics.modules.json");
+            if(!File.Exists(authoringPath))return;
+            var doc=JsonNode.Parse(File.ReadAllText(authoringPath));
+            if(doc is not JsonObject root)return;
+            bool touched=false;
+            void UpdateArray(JsonArray? arr)
+            {
+                if(arr==null)return;
+                foreach(var node in arr)
+                {
+                    if(node is not JsonObject obj||obj["id"] is not JsonValue idVal||!idVal.TryGetValue<string>(out var id)||!renamedLabels.TryGetValue(id,out var pair))continue;
+                    if(obj["label"] is JsonValue lv&&lv.TryGetValue<string>(out var lbl)&&lbl==pair.Old){obj["label"]=pair.New;touched=true;}
+                    if(obj["legacyProfile"] is JsonObject lp&&lp["label"] is JsonValue lpv&&lpv.TryGetValue<string>(out var lplbl)&&lplbl==pair.Old){lp["label"]=pair.New;touched=true;}
+                }
+            }
+            UpdateArray(root["profiles"] as JsonArray);
+            UpdateArray((root["sourceEnvelope"] as JsonObject)?["profiles"] as JsonArray);
+            if(!touched)return;
+            var updated=root.ToJsonString(new JsonSerializerOptions{WriteIndented=true});
+            var temp=authoringPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{File.WriteAllText(temp,updated);File.Move(temp,authoringPath,true);}
+            finally{if(File.Exists(temp))File.Delete(temp);}
+        }
+        catch{/* Best-effort sync; runtime shells.json upgrade already succeeded. */}
     }
     private static string UniqueLabel(JsonArray entries,string label,JsonNode? replacing)
     {

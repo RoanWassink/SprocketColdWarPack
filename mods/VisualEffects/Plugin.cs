@@ -17,6 +17,7 @@ namespace SprocketVisualEffects;
 
 [BepInPlugin("sprocket.visualeffects","Sprocket Visual Effects","0.5.4")]
 [BepInDependency("sprocket.telescopicmast",BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency("sprocket.keybinds",BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin:BasePlugin
 {
     internal static Plugin Instance=null!;
@@ -53,7 +54,7 @@ public sealed class Plugin:BasePlugin
     {
         Instance=this;
         Enabled=Config.Bind("Visuals","Enabled",true,"Master switch for cannon-shot, impact, explosion and lamp VFX. Native flash/audio/damage stay active.");
-        Detailed=Config.Bind("Diagnostics","DetailedLogging",true,"Verbose trace lines for testing. Warnings and errors are always logged.");
+        Detailed=Config.Bind("Diagnostics","DetailedLogging",false,"Verbose trace lines for testing. Warnings and errors are always logged.");
         Minimum=Config.Bind("Visuals","MinimumCalibreMm",50f,new ConfigDescription("Minimum cannon calibre in millimetres for muzzle overlay.",new AcceptableValueRange<float>(20,500)));
         Multiplier=Config.Bind("Visuals","ScaleMultiplier",1f,new ConfigDescription("Visual scale; calibre/120mm is separately clamped to 0.35-2.5.",new AcceptableValueRange<float>(.25f,3)));
         Capacity=Config.Bind("Visuals","MaxConcurrentEffects",12,new ConfigDescription("Preallocated billboard fallback pool. Restart to change.",new AcceptableValueRange<int>(1,24)));
@@ -101,6 +102,7 @@ public sealed class Plugin:BasePlugin
         }
         LensBrightness=Config.Bind("Lamps","LensBrightness",LampLook.MaxChannelDefault,new ConfigDescription("Brightest colour channel of a fully lit lens, in display units (exposure independent). Caps the hue so red stays red.",new AcceptableValueRange<float>(.25f,4)));
         HaloStrength=Config.Bind("Lamps","HaloStrength",.45f,new ConfigDescription("Opacity of the soft glow around a lit lens (0 = no halo).",new AcceptableValueRange<float>(0,1)));
+        ModSettingsBridge.Register(this);
         try{Lamps=AddComponent<LampRuntime>();Lamps.RegisterIo();}catch(Exception ex){Log.LogWarning("Lamp startup skipped: "+ex.Message);}
         // Separate owner: an inspector failure unpatches only itself, never the shot/impact observers.
         try

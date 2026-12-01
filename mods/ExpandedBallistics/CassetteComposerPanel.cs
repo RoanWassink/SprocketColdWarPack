@@ -119,7 +119,7 @@ internal static class CassetteComposerPanel
         foreach(var known in SprocketExpandedBallistics.Materials.MaterialDatabase.Materials)labels.TryAdd(known.Id,SprocketExpandedBallistics.Materials.MaterialDatabase.MenuLabel(known));
         string Label(string id)=>labels.TryGetValue(id,out var l)?l:System.Text.RegularExpressions.Regex.Replace(id,"(?<=[a-z0-9])([A-Z])"," $1");
         bool Excluded(string id)=>CompositePlate.IsCassette(id)||reactive.Contains(id)||SprocketExpandedBallistics.Materials.MaterialDatabase.RejectedIds.Contains(id);
-        var list=materials.Keys.Where(id=>!Excluded(id)&&!SprocketExpandedBallistics.Materials.MaterialMenuVisibility.RetiredPresets.Contains(id))
+        var list=materials.Keys.Where(id=>!Excluded(id)&&!SprocketExpandedBallistics.Materials.MaterialMenuVisibility.RetiredPresets.Contains(id)&&!SprocketExpandedBallistics.Materials.MaterialAvailability.IsArchived(id))
             .Select(id=>new ComposerMaterial(id,Label(id),CassettePalette.Group(id))).ToArray();
         var legacy=materials.Keys.Where(id=>!Excluded(id)&&(SprocketExpandedBallistics.Materials.MaterialMenuVisibility.RetiredPresets.Contains(id)||SprocketExpandedBallistics.Materials.MaterialMenuVisibility.ComposerOnlyMaterials.Contains(id)))
             .Select(id=>new ComposerMaterial(id,Label(id),"Legacy")).OrderBy(m=>m.Label,StringComparer.OrdinalIgnoreCase).ToArray();

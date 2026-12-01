@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/Contracts/TacticalContracts.cs" Link="Contracts/TacticalContracts.cs" />
+    <Compile Include="../src/Analysis/ArchetypeClassifier.cs" Link="Analysis/ArchetypeClassifier.cs" Condition="Exists('../src/Analysis/ArchetypeClassifier.cs')" />
+    <Compile Include="../src/Terrain/TerrainMath.cs" Link="Terrain/TerrainMath.cs" Condition="Exists('../src/Terrain/TerrainMath.cs')" />
+    <Compile Include="../src/Doctrines/TargetAndFirePolicy.cs" Link="Doctrines/TargetAndFirePolicy.cs" Condition="Exists('../src/Doctrines/TargetAndFirePolicy.cs')" />
+    <Compile Include="../src/Doctrines/DoctrineEngine.cs" Link="Doctrines/DoctrineEngine.cs" Condition="Exists('../src/Doctrines/DoctrineEngine.cs')" />
+    <Compile Include="../src/Bridges/BridgePolicies.cs" Link="Bridges/BridgePolicies.cs" Condition="Exists('../src/Bridges/BridgePolicies.cs')" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="../../../gameref/BepInEx/core/Mono.Cecil.dll">
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

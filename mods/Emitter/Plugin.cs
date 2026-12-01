@@ -5,6 +5,7 @@ namespace SprocketEmitter;
 
 [BepInPlugin("sprocket.emitter","Sprocket Emitter",Version)]
 [BepInDependency("sprocket.telescopicmast",BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency("sprocket.keybinds",BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin:BasePlugin
 {
     internal const string Version="0.1.3";
@@ -32,13 +33,14 @@ public sealed class Plugin:BasePlugin
         interval=Config.Bind("Defaults","interval",.5f,"Repeat interval in seconds (0.05-5).");
         lifetime=Config.Bind("Defaults","lifetime",10f,"Object lifetime in seconds (2-60).");
         inherit=Config.Bind("Defaults","inherit",true,"Read the velocity of the vehicle at the outlet.");
-        MaxObjects=Config.Bind("Limits","MaxObjects",64,"Hard pool capacity, resting objects included (1-512). Restart required.");
-        MaxCasts=Config.Bind("Limits","MaxCastsPerFrame",512,"Hard cast budget per frame (1-4096). Exhausted objects wait, without tunnelling.");
-        MaxLifetime=Config.Bind("Limits","MaxLifetime",60f,"Absolute lifetime cap in seconds (2-60).");
+        MaxObjects=Config.Bind("Limits","MaxObjects",64,new ConfigDescription("Hard pool capacity, resting objects included (1-512). Restart required.",new AcceptableValueRange<int>(1,512)));
+        MaxCasts=Config.Bind("Limits","MaxCastsPerFrame",512,new ConfigDescription("Hard cast budget per frame (1-4096). Exhausted objects wait, without tunnelling.",new AcceptableValueRange<int>(1,4096)));
+        MaxLifetime=Config.Bind("Limits","MaxLifetime",60f,new ConfigDescription("Absolute lifetime cap in seconds (2-60).",new AcceptableValueRange<float>(2f,60f)));
         CasingLength=Config.Bind("Casing","LengthFactor",6.08f,"Length / diameter (0.1-20).");
         ProjectileLength=Config.Bind("Projectile","LengthFactor",3f,"Length / diameter (0.1-20).");
-        Slope=Config.Bind("Slope","MaxDegrees",35f,"Maximum resting slope (0-80 degrees).");
-        Friction=Config.Bind("Slope","Friction",.65f,"Sliding damping (0-10 /s).");
+        Slope=Config.Bind("Slope","MaxDegrees",35f,new ConfigDescription("Maximum resting slope (0-80 degrees).",new AcceptableValueRange<float>(0f,80f)));
+        Friction=Config.Bind("Slope","Friction",.65f,new ConfigDescription("Sliding damping (0-10 /s).",new AcceptableValueRange<float>(0f,10f)));
+        ModSettingsBridge.Register(this);
         var runtime=AddComponent<EmitterRuntime>();runtime.RegisterIo();
         Log.LogInfo("Sprocket Emitter "+Version+" prepared development build; cosmetic output, zero patches.");
     }

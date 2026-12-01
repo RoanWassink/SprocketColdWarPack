@@ -8,9 +8,12 @@ internal static class MaterialEditorRefresh
     internal static void ApplyLabels(IEnumerable<ArmourMaterial> materials)
     {
         MaterialAvailability.CustomLabels.Clear();
+        MaterialAvailability.ArchivedIds.Clear();
         var path=Path.Combine(Paths.ConfigPath,"sprocket.expandedballistics.materials.editor.json");if(!File.Exists(path))return;
-        var labels=MaterialEditorDraft.ReadLabels(File.ReadAllText(path));
+        var text=File.ReadAllText(path);
+        var labels=MaterialEditorDraft.ReadLabels(text);
         foreach(var pair in labels)MaterialAvailability.CustomLabels[pair.Key]=pair.Value!.GetValue<string>();
+        foreach(var id in MaterialEditorDraft.ReadArchived(text))MaterialAvailability.ArchivedIds.Add(id);
         foreach(var m in materials)if(labels[m.Id] is {} label)m.Label=label.GetValue<string>();
     }
     internal static void Reload(PlateStructure owner)

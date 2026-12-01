@@ -59,6 +59,7 @@ internal readonly record struct ApheAirDecision(
 internal sealed class ApheShotState
 {
     internal double AccumulatedRhaMm { get; set; }
+    internal double PendingBlockRhaMm { get; set; }
     internal bool FuseArmed { get; set; }
     internal double RemainingDelayM { get; set; }
     internal double AirTravelSinceArmedM { get; set; }
@@ -84,6 +85,14 @@ internal static class ApheRules
     internal const double GoldenAngleRadians = 2.39996322972865332; // pi * (3 - sqrt(5))
     internal const double FarWallThicknessToleranceM = 0.30;
     internal const double EdgeClearanceM = 0.02;
+
+    // Native FragmentFlag bit values (verified in GameAssembly.dll CompoundStructure::SimulateFragment)
+    internal const ushort FlagKilled = 0x08;
+    internal const ushort FlagDeflected = 0x10;
+    internal const ushort FlagEmbedded = 0x20;
+    internal const ushort FlagPenetrated = 0x40;
+    internal const ushort FlagPenetrationPrecomputed = 0x80;
+    internal const ushort FlagStoppedOrDeflectedMask = FlagKilled | FlagDeflected | FlagEmbedded;
 
     /// <summary>Merges optional per-shell APHE overrides from shells.json over the global fallback (spall.json / defaults).</summary>
     internal static ApheSettings Effective(ShellProfile? profile, ApheSettings fallback)
@@ -139,6 +148,58 @@ internal static class ApheRules
     /// <summary>True when accumulated RHA-equivalent thickness has armed the APHE fuse.</summary>
     internal static bool IsFuseArmed(double accumulatedRhaMm, ApheSettings s)
         => double.IsFinite(accumulatedRhaMm) && accumulatedRhaMm >= s.FuseSensitivityRhaMm;
+
+    /// <summary>
+    /// 0.22.117–0.22.118: Commits a solid block's RHA thickness only when the fragment actually penetrated it
+    /// (Penetrated set, not Deflected/Embedded/Killed, and not descending from a Deflected/Embedded/Killed
+    /// solid ancestor such as a ricochet gouge-exit).
+    /// </summary>
+    internal static bool ShouldCommitBlockRha(ushort fragmentFlags, bool hasDeflectedSolidAncestor = false)
+        => !hasDeflectedSolidAncestor
+            && (fragmentFlags & FlagPenetrated) != 0
+            && (fragmentFlags & FlagStoppedOrDeflectedMask) == 0;
+
+    /// <summary>
+    /// 0.22.118: Walks the parent chain while inside the same solid plate (stopping once an Air ancestor is
+    /// reached) and returns true if any ancestor (including the Air entry fragment that entered the plate)
+    /// carries Deflected, Embedded, or Killed. Catches multi-hop ricochet gouge chains such as
+    /// Air(Deflected) -> GougeDeflect(0x30) -> SolidGouge(0x101->0x141) -> SolidExit(0x181) while still
+    /// allowing genuine shot-traps that cross Air cleanly into a new plate.
+    /// </summary>
+    internal static bool HasDeflectedSolidAncestor(int startParentIndex, Func<int, (int ParentIndex, short MaterialIndex, ushort Flags)?> getFragment, int maxDepth = 16)
+    {
+        int cur = startParentIndex;
+        for (int step = 0; step < maxDepth && cur >= 0; step++)
+        {
+            var node = getFragment(cur);
+            if (node is not { } p) return false;
+            if ((p.Flags & FlagStoppedOrDeflectedMask) != 0) return true;
+            if (p.MaterialIndex < 0) return false;
+            if (p.ParentIndex == cur) return false;
+            cur = p.ParentIndex;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 0.22.117–0.22.118: Triple-locked gate for arming the APHE fuse when a solid fragment exits into Air.
+    /// Requires PenetrationPrecomputed on the exiting solid fragment, no Deflected/Embedded/Killed on itself
+    /// or anywhere in its solid-plate ancestor chain (including the plate entry fragment), and sufficient
+    /// genuinely penetrated RHA thickness.
+    /// </summary>
+    internal static bool CanArmFuseOnSolidExit(
+        short preMaterial,
+        ushort fragmentFlags,
+        bool hasDeflectedSolidAncestor,
+        bool exitedToAir,
+        double accumulatedRhaMm,
+        ApheSettings s)
+        => preMaterial >= 0
+            && exitedToAir
+            && !hasDeflectedSolidAncestor
+            && (fragmentFlags & FlagPenetrationPrecomputed) != 0
+            && (fragmentFlags & FlagStoppedOrDeflectedMask) == 0
+            && IsFuseArmed(accumulatedRhaMm, s);
 
     /// <summary>
     /// Decides what an armed APHE shell currently flying in empty Air (materialIndex == -1) should do:

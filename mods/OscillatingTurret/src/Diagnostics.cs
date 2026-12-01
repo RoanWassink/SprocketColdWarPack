@@ -25,6 +25,7 @@ internal static class Diagnostics
     private static bool _activeBefore;
     private static bool _captured;
 
+    internal static ConfigEntry<bool>? DetailedEntry => _detailed;
     internal static bool Detailed => _detailed != null && _detailed.Value;
     internal static bool XrayActive { get; private set; }
 

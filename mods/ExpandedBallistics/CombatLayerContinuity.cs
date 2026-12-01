@@ -87,5 +87,24 @@ internal static class CombatLayerContinuity
     }
     private static readonly string[] Ordinals={"","first","second","third","fourth","fifth","sixth","seventh","eighth","ninth","tenth"};
     /// <summary>" (second crossing)" for a later crossing of the same object; empty for the first.</summary>
-    internal static string Suffix(int ordinal)=>ordinal<2?"":" ("+(ordinal<Ordinals.Length?Ordinals[ordinal]:ordinal+"th")+" crossing)";
+    internal static string Suffix(int ordinal)
+    {
+        if(ordinal<2)return "";
+        if(ordinal<Ordinals.Length)return " ("+Ordinals[ordinal]+" crossing)";
+        int mod100=ordinal%100;
+        string tail=mod100 is 11 or 12 or 13?"th":(ordinal%10) switch{1=>"st",2=>"nd",3=>"rd",_=>"th"};
+        return $" ({ordinal}{tail} crossing)";
+    }
+    /// <summary>0.22.113: true when a non-armour part is an ammunition-bearing internal module (turret basket / carousel or ammo rack).</summary>
+    internal static bool IsAmmoModule(CombatLayerPart p)
+    {
+        if(p.Armour||string.IsNullOrWhiteSpace(p.Name))return false;
+        var n=p.Name.Trim();
+        return n.Equals("basket",StringComparison.OrdinalIgnoreCase)
+            ||n.Equals("ammoRack",StringComparison.OrdinalIgnoreCase)
+            ||n.Equals("ammo rack",StringComparison.OrdinalIgnoreCase)
+            ||n.Equals("ammunition stowage",StringComparison.OrdinalIgnoreCase);
+    }
+    /// <summary>0.22.113: " (hit 13 shells)" when multiple individual rounds of one ammo module were crossed in sequence; empty for a single crossing.</summary>
+    internal static string ShellHitsSuffix(int count)=>count>=2?$" (hit {count} shells)":"";
 }

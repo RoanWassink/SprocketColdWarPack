@@ -17,9 +17,9 @@ internal static class ShellConfigMigration
         var root = System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
         var defaults = System.Text.Json.Nodes.JsonNode.Parse(ShellProfiles.CreateDefault(new DartSettings()))!;
         var aphe = defaults["profiles"]![1]!;
-        var label = "APHE (enhanced spall)";
+        var label = "APHE";
         for (var suffix = 2; profiles.Any(p => string.Equals(p.Label,label,StringComparison.OrdinalIgnoreCase)); suffix++)
-            label = $"APHE (enhanced spall) {suffix}";
+            label = $"APHE {suffix}";
         var copy = System.Text.Json.Nodes.JsonNode.Parse(aphe.ToJsonString())!;
         copy["label"] = label;
         root["profiles"]!.AsArray().Add(copy);

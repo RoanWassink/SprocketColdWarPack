@@ -1,4 +1,8 @@
 using SprocketExpandedBallistics;
+if(args.Contains("--feat116-only")){var n=0;var bad=0;Feat022116ArchiveAndAddTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT116 ONLY: {n} checks, {bad} failures");return;}
+if(args.Contains("--feat115-only")){var n=0;var bad=0;Feat022115SolidBlockWedgeTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT115 ONLY: {n} checks, {bad} failures");return;}
+if(args.Contains("--feat114-only")){var n=0;var bad=0;Feat022114EraSurfaceTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT114 ONLY: {n} checks, {bad} failures");return;}
+if(args.Contains("--feat113-only")){var n=0;var bad=0;Feat022113AmmoShellHitsTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT113 ONLY: {n} checks, {bad} failures");return;}
 if(args.Contains("--feat104-only")){var n=0;var bad=0;Feat022104ApheDetonationTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT104 ONLY: {n} checks, {bad} failures");return;}
 if(args.Contains("--feat101-only")){var n=0;var bad=0;Feat022101ShellEraFallbackAndWarningsTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT101 ONLY: {n} checks, {bad} failures");return;}
 if(args.Contains("--shell-era-regression")){var n=0;var bad=0;void C(bool ok,string t){n++;if(!ok){bad++;Environment.ExitCode=1;Console.WriteLine("FAIL "+t);}}n+=ShellEraListTests.Run();EraDateGateTests.Run(C);Release0223Tests.Run(C);Wave2bUiTests.Run(C);Console.WriteLine($"SHELL-ERA REGRESSION: {n} checks, {bad} failures");return;}
@@ -1314,21 +1318,21 @@ Console.WriteLine($"Dynamic ERA included: {checks} checks passed.");
 
 var capacitySeed=System.Text.Json.Nodes.JsonNode.Parse(ReleaseProfiles.Defaults())!["profiles"]![0]!.ToJsonString();
 var capacityRoot=new System.Text.Json.Nodes.JsonObject{["schemaVersion"]=1,["profiles"]=new System.Text.Json.Nodes.JsonArray()};
-for(var n=1;n<=32;n++)
+for(var n=1;n<=ShellProfiles.MaximumProfiles;n++)
 {
  var row=System.Text.Json.Nodes.JsonNode.Parse(capacitySeed)!;row["id"]="capacity_"+n;row["label"]="Capacity "+n;capacityRoot["profiles"]!.AsArray().Add(row);
 }
-var capacity32=capacityRoot.ToJsonString();
-Check(ShellProfiles.Parse(capacity32).Count==32,"runtime accepts32 unique valid profiles");
-Check(ShellProfiles.Parse(new ModularShellDraft(capacity32).Compile().RuntimeJson!).Count==32,"modular compile accepts32 profiles");
-var capacityExtra=System.Text.Json.Nodes.JsonNode.Parse(capacitySeed)!;capacityExtra["id"]="capacity_33";capacityExtra["label"]="Capacity33";capacityRoot["profiles"]!.AsArray().Add(capacityExtra);
+var capacityMax=capacityRoot.ToJsonString();
+Check(ShellProfiles.Parse(capacityMax).Count==ShellProfiles.MaximumProfiles,$"runtime accepts {ShellProfiles.MaximumProfiles} unique valid profiles");
+Check(ShellProfiles.Parse(new ModularShellDraft(capacityMax).Compile().RuntimeJson!).Count==ShellProfiles.MaximumProfiles,$"modular compile accepts {ShellProfiles.MaximumProfiles} profiles");
+var capacityExtra=System.Text.Json.Nodes.JsonNode.Parse(capacitySeed)!;capacityExtra["id"]="capacity_over";capacityExtra["label"]="CapacityOver";capacityRoot["profiles"]!.AsArray().Add(capacityExtra);
 var capacityRejected=false;try{ShellProfiles.Parse(capacityRoot.ToJsonString());}catch(FormatException){capacityRejected=true;}
-Check(capacityRejected,"runtime rejects33 profiles");
+Check(capacityRejected,$"runtime rejects {ShellProfiles.MaximumProfiles+1} profiles");
 capacityRejected=false;try{new ModularShellDraft(capacityRoot.ToJsonString());}catch(FormatException){capacityRejected=true;}
-Check(capacityRejected,"modular import rejects33 profiles");
-var capacityDraft=new ModularShellDraft(capacity32);
+Check(capacityRejected,$"modular import rejects {ShellProfiles.MaximumProfiles+1} profiles");
+var capacityDraft=new ModularShellDraft(capacityMax);
 capacityRejected=false;try{capacityDraft.Duplicate(capacityDraft.Profiles[0]!.AsObject());}catch(InvalidOperationException){capacityRejected=true;}
-Check(capacityRejected&&capacityDraft.Profiles.Count==32,"modular duplicate preserves32 limit");
+Check(capacityRejected&&capacityDraft.Profiles.Count==ShellProfiles.MaximumProfiles,$"modular duplicate preserves {ShellProfiles.MaximumProfiles} limit");
 Console.WriteLine($"Profile capacity PASS: {checks} checks.");
 
 if(args.Length==2)

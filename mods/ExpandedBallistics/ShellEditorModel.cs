@@ -9,7 +9,7 @@ internal sealed record ShellPreviewCannon(double CalibreMm,double MuzzleVelocity
     Func<DartBallistics,double>? Penetration=null,Func<ShellProfile,double>? ChemicalBudget=null,string? VehicleEra=null);
 internal enum ShellIssueKind{Error,Warning,Info}
 internal sealed record ShellIssue(string Text,ShellIssueKind Kind,string? Group=null,string? Field=null);
-internal sealed record ShellRowView(string Id,string Title,string Subtitle,string Tag,string? State,int Errors,bool Draft,string Chain="",string Reason="",bool Unavailable=false,DateTime? Date=null);
+internal sealed record ShellRowView(string Id,string Title,string Subtitle,string Tag,string? State,int Errors,bool Draft,string Chain="",string Reason="",bool Unavailable=false,DateTime? Date=null,bool Archived=false);
 /// <summary>Availability of a saved shell on the opening cannon's vehicle (from <c>ShellEditorAvailability.For</c>); Date only sorts the list.</summary>
 internal readonly record struct ShellAvailability(bool Available,string Reason,DateTime? Date);
 internal sealed record ShellSaveResult(bool Ready,int Shells,int Pending,string Message);
@@ -45,7 +45,7 @@ internal sealed class ShellEditorModel
         internal readonly Dictionary<string,string> Descriptions=new(StringComparer.Ordinal);
         internal string MinimumDate="";internal ShellNativeDate? TechDate;internal IReadOnlyList<(string Label,string? Group,string Value)> EraOptions=Array.Empty<(string,string?,string)>();
         internal int EraIndex;internal string EraAvailability="";
-        internal string Subtitle="",Chain="";
+        internal string Subtitle="",Chain="";internal bool Archived;
     }
 
     private string runtimeJson;private string? authoringJson;
@@ -76,8 +76,11 @@ internal sealed class ShellEditorModel
         return a;
     }
     /// <summary>Display-only sort of the list by availability date (draft order and IDs never change).</summary>
-    internal bool SortByDate{get=>sortByDate;set{if(sortByDate==value)return;sortByDate=value;filteredKey=(-1,"");}}
+    internal bool SortByDate{get=>sortByDate;set{if(sortByDate==value)return;sortByDate=value;filteredKey=(-1,"",false,false);}}
     private bool sortByDate;
+    /// <summary>Whether archived saved shells are shown in the list.</summary>
+    internal bool ShowArchived{get=>showArchived;set{if(showArchived==value)return;showArchived=value;filteredKey=(-1,"",false,false);}}
+    private bool showArchived;
     private ShellPreviewCannon? cannon;
     /// <summary>Raised once per change; the panel uses it for nothing per frame.</summary>
     internal int Version{get;private set;}
@@ -141,18 +144,23 @@ internal sealed class ShellEditorModel
         if(header.Version==Version&&header.Selected==selected)return;
         string? id=Selected<0?null:IdAt(Selected);
         var saved=Selected>=0&&IsSaved(Selected);
+        var archived=Selected>=0&&IsArchived(Selected);
         var row=Selected>=0?Rows[Selected]:null;
         var era=row==null||row.Reason.Length==0?"":row.Unavailable?" · not available on this vehicle ("+row.Reason+")":" · "+row.Reason;
-        header=(Version,selected,id,id==null?"":id+(saved?" · saved":" · draft"),
-            id==null?"":$"{ShellEditorText.Behaviour(State(Selected).Behavior)}: {row?.Chain}{era} · "+(saved?"saved ID: vehicles use it.":"draft: not live until you save."));
+        var stateLabel=archived?" · archived":saved?" · saved":" · draft";
+        var tailLabel=archived?"archived (hidden from lists; vehicles keep using it).":saved?"saved ID: vehicles use it.":"draft: not live until you save.";
+        header=(Version,selected,id,id==null?"":id+stateLabel,
+            id==null?"":$"{ShellEditorText.Behaviour(State(Selected).Behavior)}: {row?.Chain}{era} · "+tailLabel);
     }
     internal string IdAt(int index)=>Draft.Profiles[index]!["id"]!.GetValue<string>();
     internal int IndexOf(string id){for(int i=0;i<Count;i++)if(IdAt(i)==id)return i;return -1;}
     internal void Select(int index){if(index<-1||index>=Count||index==selected)return;selected=index;Version++;}
     internal void Select(string id)=>Select(IndexOf(id));
     internal bool CanAdd=>Count<ShellProfiles.MaximumProfiles;
-    /// <summary>"6 / 32", cached (a section note getter runs every frame).</summary>
-    internal string CountText{get{if(countText.Version!=Version)countText=(Version,$"{Count} / {ShellProfiles.MaximumProfiles}");return countText.Text;}}
+    internal int ArchivedCount{get{var r=Rows;return r.Count(x=>x.Archived);}}
+    internal int ActiveCount=>Count-ArchivedCount;
+    /// <summary>"6 / 128" (or with archived count), cached (a section note getter runs every frame).</summary>
+    internal string CountText{get{if(countText.Version!=Version){var arch=ArchivedCount;var text=arch>0?$"{Count-arch} / {ShellProfiles.MaximumProfiles} ({arch} archived)":$"{Count} / {ShellProfiles.MaximumProfiles}";countText=(Version,text);}return countText.Text;}}
     private (int Version,string Text) countText=(-1,"");
     internal string IssueCountText{get{var list=Issues;if(!ReferenceEquals(list,issueCountFor)){issueCountFor=list;issueCountText=list.Count.ToString(CultureInfo.InvariantCulture);}return issueCountText;}}
     private object? issueCountFor;private string issueCountText="0";
@@ -174,6 +182,7 @@ internal sealed class ShellEditorModel
         var s=new ShellState{Stamp=stamp,Id=id};
         var p=Draft.Profiles[index]!.AsObject();
         s.Label=p["label"]?.GetValue<string>()??"";s.Json=p.ToJsonString();
+        s.Archived=Draft.IsArchived(index);
         s.Behavior=Safe(()=>ModularShellDraft.Behavior(p),null);
         foreach(var key in ModularShellDraft.ModuleKeys)s.Modules[key]=Safe(()=>p["modules"]![key]!["kind"]!.GetValue<string>(),"")!;
         foreach(var f in ModularShellDraft.Fields)
@@ -409,9 +418,33 @@ internal sealed class ShellEditorModel
         }
     }
 
-    // ---------------- collection: only unsaved drafts move or disappear (P11) ----------------
+    // ---------------- collection: only unsaved drafts move or disappear (P11); saved shells archive ----------------
     /// <summary>Saved IDs stay: vehicles reference them. Drafts are shells not in the runtime catalogue.</summary>
     internal bool CanDelete(int index)=>index>=0&&index<Count&&!IsSaved(index);
+    internal bool IsArchived(int index)=>index>=0&&index<Count&&State(index).Archived;
+    internal bool CanArchive(int index)=>index>=0&&index<Count&&IsSaved(index)&&!IsArchived(index);
+    internal bool CanRestore(int index)=>index>=0&&index<Count&&IsArchived(index);
+    internal bool Archive(int index)
+    {
+        if(!CanArchive(index))return false;
+        Draft.Set(index,"modifiers.archived","yes");
+        Changed(IdAt(index));
+        if(!showArchived&&selected==index)selected=NextVisibleIndex(index);
+        return true;
+    }
+    internal bool Restore(int index)
+    {
+        if(!CanRestore(index))return false;
+        Draft.Set(index,"modifiers.archived","no");
+        Changed(IdAt(index));
+        return true;
+    }
+    private int NextVisibleIndex(int excluding)
+    {
+        for(int i=excluding+1;i<Count;i++)if(!State(i).Archived)return i;
+        for(int i=excluding-1;i>=0;i--)if(!State(i).Archived)return i;
+        return -1;
+    }
     internal bool CanMove(int index,int delta)=>CanDelete(index)&&index+delta>=0&&index+delta<Count&&delta!=0;
     internal bool Delete(int index)
     {
@@ -452,7 +485,7 @@ internal sealed class ShellEditorModel
 
     // ---------------- list ----------------
     private ShellRowView[] rows=Array.Empty<ShellRowView>();private int rowsVersion=-1;
-    private ShellRowView[] filtered=Array.Empty<ShellRowView>();private (int Version,string Search) filteredKey=(-1,"");
+    private ShellRowView[] filtered=Array.Empty<ShellRowView>();private (int Version,string Search,bool ShowArchived,bool SortByDate) filteredKey=(-1,"",false,false);
     internal IReadOnlyList<ShellRowView> Rows
     {
         get
@@ -465,10 +498,11 @@ internal sealed class ShellEditorModel
                 var s=State(i);var draft=!runtimeIds.Contains(s.Id);
                 var edited=!saved.TryGetValue(s.Id,out var json)||json!=s.Json;
                 var errors=ErrorsFor(i,s);
-                var state=errors>0?(errors==1?"1 ERROR":errors+" ERRORS"):draft?"DRAFT":edited?"EDITED":null;
-                var a=AvailabilityOf(s.Id);var reason=a?.Reason??"";var unavailable=a is {} av&&ShellEditorText.Dimmed(av.Available,reason);
+                var state=errors>0?(errors==1?"1 ERROR":errors+" ERRORS"):s.Archived?"ARCHIVED":draft?"DRAFT":edited?"EDITED":null;
+                var a=AvailabilityOf(s.Id);var reason=a?.Reason??"";var unavailable=s.Archived||(a is {} av&&ShellEditorText.Dimmed(av.Available,reason));
                 var subtitle=reason.Length>0?s.Subtitle+" · "+reason:s.Subtitle;
-                rows[i]=new(s.Id,s.Label,subtitle,(unavailable||reason.StartsWith("Archive",StringComparison.OrdinalIgnoreCase))&&ShellEditorText.AvailabilityTag(reason) is {} tag?tag:ShellEditorText.Tag(s.Behavior),state,errors,draft,s.Chain,reason,unavailable,a?.Date);
+                var tag=s.Archived?"ARCHIVED":(unavailable||reason.StartsWith("Archive (",StringComparison.OrdinalIgnoreCase))&&ShellEditorText.AvailabilityTag(reason) is {} t?t:ShellEditorText.Tag(s.Behavior);
+                rows[i]=new(s.Id,s.Label,subtitle,tag,state,errors,draft,s.Chain,reason,unavailable,a?.Date,s.Archived);
             }
             rowsVersion=Version;return rows;
         }
@@ -476,13 +510,14 @@ internal sealed class ShellEditorModel
     internal IReadOnlyList<ShellRowView> Filtered(string? search)
     {
         search=(search??"").Trim();
-        if(search.Length==0&&!sortByDate)return Rows;
-        if(filteredKey==(Version,search))return filtered;
+        if(search.Length==0&&!sortByDate&&(showArchived||ArchivedCount==0))return Rows;
+        if(filteredKey==(Version,search,showArchived,sortByDate))return filtered;
         IEnumerable<ShellRowView> list=Rows;
+        if(!showArchived)list=list.Where(r=>!r.Archived);
         if(search.Length>0)list=list.Where(r=>r.Title.Contains(search,StringComparison.OrdinalIgnoreCase)||r.Tag.Contains(search,StringComparison.OrdinalIgnoreCase)||r.Id.Contains(search,StringComparison.OrdinalIgnoreCase)||r.Chain.Contains(search,StringComparison.OrdinalIgnoreCase));
         if(sortByDate)list=list.OrderBy(r=>r.Date??DateTime.MaxValue); // stable: equal dates keep list order
         filtered=list.ToArray();
-        filteredKey=(Version,search);return filtered;
+        filteredKey=(Version,search,showArchived,sortByDate);return filtered;
     }
     private int ErrorsFor(int index,ShellState s)
     {
@@ -525,15 +560,32 @@ internal sealed class ShellEditorModel
     private (int Version,bool Dirty,string Summary) dirty=(-1,false,"");
     internal bool Dirty=>DirtyState().Dirty;
     internal string DirtySummary=>DirtyState().Summary;
+    private static bool IsJsonArchived(string json)
+    {
+        var node=JsonNode.Parse(json);
+        if(node?["modifiers"]?["archived"] is JsonValue mv&&mv.TryGetValue<string>(out var ms))return ms=="yes";
+        return node?["legacyProfile"]?["archived"] is JsonValue lv&&lv.TryGetValue<bool>(out var lb)&&lb;
+    }
     private (int,bool Dirty,string Summary) DirtyState()
     {
         if(dirty.Version==Version)return dirty;
         var saved=snapshot.ToDictionary(s=>s.Id,s=>s.Json,StringComparer.Ordinal);
-        int edited=0,added=0;var order=new List<string>();
+        int edited=0,added=0,archived=0,restored=0;var order=new List<string>();
         for(int i=0;i<Count;i++)
         {
             var s=State(i);
-            if(!saved.TryGetValue(s.Id,out var json))added++;else{order.Add(s.Id);if(json!=s.Json)edited++;}
+            if(!saved.TryGetValue(s.Id,out var json))added++;
+            else
+            {
+                order.Add(s.Id);
+                if(json!=s.Json)
+                {
+                    var wasArchived=IsJsonArchived(json);
+                    if(!wasArchived&&s.Archived)archived++;
+                    else if(wasArchived&&!s.Archived)restored++;
+                    else edited++;
+                }
+            }
         }
         var current=Enumerable.Range(0,Count).Select(IdAt).ToHashSet(StringComparer.Ordinal);
         int removed=snapshot.Count(s=>!current.Contains(s.Id));
@@ -541,6 +593,8 @@ internal sealed class ShellEditorModel
         var parts=new List<string>();
         string Plural(int n,string one,string many)=>n+" "+(n==1?one:many);
         if(edited>0)parts.Add(Plural(edited,"shell edited","shells edited"));
+        if(archived>0)parts.Add(Plural(archived,"shell archived","shells archived"));
+        if(restored>0)parts.Add(Plural(restored,"shell restored","shells restored"));
         if(added>0)parts.Add(Plural(added,"new draft","new drafts"));
         if(removed>0)parts.Add(Plural(removed,"draft deleted","drafts deleted"));
         if(moved)parts.Add("order changed");

@@ -51,7 +51,7 @@ internal sealed class ShellEditorDraft
     }
     internal int Duplicate(JsonObject template)
     {
-        if (Profiles.Count >= ShellProfiles.MaximumProfiles) throw new InvalidOperationException("The catalogue supports 32 shells. No slots remain.");
+        if (Profiles.Count >= ShellProfiles.MaximumProfiles) throw new InvalidOperationException($"The catalogue supports {ShellProfiles.MaximumProfiles} shells. No slots remain.");
         var copy = JsonNode.Parse(template.ToJsonString())!.AsObject();
         var ids = Profiles.Select(p => p!["id"]!.GetValue<string>()).ToHashSet();
         var labels = Profiles.Select(p => p!["label"]!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);

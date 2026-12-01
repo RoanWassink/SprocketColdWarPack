@@ -10,6 +10,7 @@ using HarmonyLib;
 namespace SprocketFreeformFuelTank;
 
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+[BepInDependency("sprocket.keybinds", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "sprocket.freeformfueltank";
@@ -31,26 +32,28 @@ public sealed class Plugin : BasePlugin
         DetailedLogging = Config.Bind(
             "Diagnostics",
             "DetailedLogging",
-            true,
+            false,
             "Write detailed diagnostic logs for Freeform Fuel Tank builds, volumes, and colliders.");
 
         FillEfficiency = Config.Bind(
             "FuelTank",
             "FillEfficiency",
             1.0f,
-            "Fraction of enclosed mesh volume usable as fuel capacity (1.0 = 1000 L/m^3, matching vanilla Box Fuel Tank).");
+            new ConfigDescription("Fraction of enclosed mesh volume usable as fuel capacity (1.0 = 1000 L/m^3, matching vanilla Box Fuel Tank).", new AcceptableValueRange<float>(0.1f, 2.0f)));
 
         FuelDensity = Config.Bind(
             "FuelTank",
             "FuelDensityKgPerLitre",
             FreeformMeshMath.VanillaDieselDensityKgPerLitre,
-            "Fuel mass per litre in kg/L (vanilla diesel = 0.832).");
+            new ConfigDescription("Fuel mass per litre in kg/L (vanilla diesel = 0.832).", new AcceptableValueRange<float>(0.1f, 2.5f)));
 
         RequireClosedMesh = Config.Bind(
             "FuelTank",
             "RequireClosedMesh",
             true,
             "If true, open/non-watertight meshes report 0 L capacity until all faces are closed.");
+
+        ModSettingsBridge.Register(FillEfficiency, RequireClosedMesh, FuelDensity, DetailedLogging);
 
         _harmony = new Harmony(PluginGuid);
         _harmony.PatchAll(typeof(Plugin).Assembly);

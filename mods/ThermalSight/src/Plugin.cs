@@ -19,7 +19,7 @@ using NativeScope = Sprocket.Vehicles.Weapons.Scope;
 
 namespace SprocketThermalSight;
 
-[BepInPlugin("sprocket.thermalsight", "Sprocket Thermal Sight", "0.5.6")]
+[BepInPlugin("sprocket.thermalsight", "Sprocket Thermal Sight", "0.5.7")]
 [BepInDependency(Keybinds.PluginGuid, ">=0.1.6 <0.2.0")]
 public sealed class Plugin : BasePlugin
 {
@@ -43,7 +43,7 @@ public sealed class Plugin : BasePlugin
             harmony.PatchAll(typeof(ConsoleLinks));
             harmony.PatchAll(typeof(ConsolePersistence));
             AddComponent<ThermalDriver>();
-            Log.LogInfo("Thermal sight v0.5.6 loaded; remote FCS laying/traverse drives, Driver/Commander consoles, Commander Panoramic Sight, OES-OP targeting sight, 2S38 OES-OP HUD and full-screen thermal displays supported.");
+            Log.LogInfo("Thermal sight v0.5.7 loaded; remote FCS laying/traverse drives, Driver/Commander consoles, Commander Panoramic Sight, OES-OP targeting sight, 2S38 OES-OP HUD and full-screen thermal displays supported.");
         }
         catch (Exception ex) { Runtime.Shutdown(); Runtime.ReleaseBindings(); harmony?.UnpatchSelf(); Log.LogError("Thermal disabled: " + ex); return; }
         try
@@ -89,6 +89,7 @@ public sealed class Plugin : BasePlugin
             Log.LogInfo("[Rangefinder] Fitted Laser rangefinder device support ready; assign Thermal / Measure range in Settings.");
         }
         catch (Exception ex) { rangeHarmony?.UnpatchSelf(); Rangefinder.Shutdown(); Log.LogWarning("Optional rangefinder disabled: " + ex.Message); }
+        ModSettingsBridge.Register();
     }
     public override bool Unload()
     { ConsoleLinks.Clear(); NightHud.Clear(); ThermalModelAssets.Cleanup(); ConsoleAssets.Cleanup(); T72SightAssets.Cleanup(); IrSearchlight.Cleanup(); irHarmony?.UnpatchSelf(); ThermalEraAccess.Clear(); consoleModelHarmony?.UnpatchSelf(); ElectronicsIcons.Cleanup(); visualHarmony?.UnpatchSelf(); menuHarmony?.UnpatchSelf(); Rangefinder.Shutdown(); rangeHarmony?.UnpatchSelf(); RangefinderAssets.Shutdown(); Runtime.Shutdown(); Runtime.ReleaseBindings(); iconHarmony?.UnpatchSelf(); IconHooks.Cleanup(); harmony?.UnpatchSelf(); return true; }
@@ -118,6 +119,10 @@ internal static class Runtime
     private static bool legacyKeysImported;
     private static ConfigEntry<bool> enabled = null!;
     private static ConfigEntry<bool>? detailedLogging, removeThermalVignette;
+    internal static ConfigEntry<bool>? EnabledEntry => enabled;
+    internal static ConfigEntry<bool>? DetailedLoggingEntry => detailedLogging;
+    internal static ConfigEntry<bool>? RemoveThermalVignetteEntry => removeThermalVignette;
+    internal static ConfigEntry<float>? CooldownSecondsEntry => cooldownSeconds;
     internal static bool DetailedLogging => detailedLogging?.Value ?? true;
     private static Dictionary<string, ThermalProfile> models = new(StringComparer.Ordinal);
     // 0.5.4: legacy part GUID / profile id -> modern profile, read from the catalogue's alias table.
@@ -187,7 +192,7 @@ internal static class Runtime
     }
     internal static void Configure(ConfigFile config)
     {
-        detailedLogging = config.Bind("Diagnostics", "DetailedLogging", true, "Log sensor layouts and detailed development diagnostics.");
+        detailedLogging = config.Bind("Diagnostics", "DetailedLogging", false, "Log sensor layouts and detailed development diagnostics.");
         enabled = config.Bind("General", "Enabled", true, "Enable thermal only on recognized thermal sight parts.");
         removeThermalVignette = config.Bind("Hud", "RemoveThermalVignette", true, "Remove the native round black optical tube mask on electronic thermal displays (Gen 1..Gen 3 HD, 2S38 OES-OP). Active IR and Image Intensifier tubes keep their round eyepiece.");
         toggle = config.Bind("Keys", "Toggle", Key.N, "Legacy import only; edit Thermal / Toggle in Settings / keybinds.");

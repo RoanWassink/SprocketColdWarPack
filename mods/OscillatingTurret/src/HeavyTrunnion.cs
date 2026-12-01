@@ -22,6 +22,7 @@ internal static class HeavyTrunnion
 {
     internal const string Owner = "sprocket.oscillatingturret.heavy";
     internal static HeavyTrunnionPolicy.Settings Settings = HeavyTrunnionPolicy.Defaults;
+    internal static ConfigEntry<float>? TorqueEntry, MassEntry, CostEntry, DistanceEntry;
 
     private static Harmony? _harmony;
     // Native elevation TorqueMultiplier per axis pointer while LayingDrive.EnableBehaviour runs.
@@ -37,15 +38,20 @@ internal static class HeavyTrunnion
     internal static void Load(ConfigFile config)
     {
         const string section = "Heavy Trunnion";
-        var torque = config.Bind(section, "TorqueFactor", HeavyTrunnionPolicy.DefaultTorqueFactor,
-            "Elevation torque of the Heavy Trunnion Mount as a multiple of the native drive (recommended 1-4). Top speed stays native.");
-        var mass = config.Bind(section, "ExtraMassKg", HeavyTrunnionPolicy.DefaultExtraMassKg,
-            "Mass the Heavy Trunnion Mount adds, in kg. Never below 0.");
-        var cost = config.Bind(section, "CostFactor", HeavyTrunnionPolicy.DefaultCostFactor,
-            "Cost multiple on the native mechanism price of the added mass. Never below 1.");
-        var distance = config.Bind(section, "MaxDistanceFactor", HeavyTrunnionPolicy.DefaultMaxDistanceFactor,
-            "Allowed distance between the laying drive and the trunnions, as a multiple of the native 1 m.");
-        Settings = HeavyTrunnionPolicy.Sanitize(torque.Value, mass.Value, cost.Value, distance.Value);
+        var torque = TorqueEntry = config.Bind(section, "TorqueFactor", HeavyTrunnionPolicy.DefaultTorqueFactor,
+            new ConfigDescription("Elevation torque of the Heavy Trunnion Mount as a multiple of the native drive (recommended 1-4). Top speed stays native.", new AcceptableValueRange<float>(0.5f, 10f)));
+        var mass = MassEntry = config.Bind(section, "ExtraMassKg", HeavyTrunnionPolicy.DefaultExtraMassKg,
+            new ConfigDescription("Mass the Heavy Trunnion Mount adds, in kg. Never below 0.", new AcceptableValueRange<float>(0f, 5000f)));
+        var cost = CostEntry = config.Bind(section, "CostFactor", HeavyTrunnionPolicy.DefaultCostFactor,
+            new ConfigDescription("Cost multiple on the native mechanism price of the added mass. Never below 1.", new AcceptableValueRange<float>(1f, 10f)));
+        var distance = DistanceEntry = config.Bind(section, "MaxDistanceFactor", HeavyTrunnionPolicy.DefaultMaxDistanceFactor,
+            new ConfigDescription("Allowed distance between the laying drive and the trunnions, as a multiple of the native 1 m.", new AcceptableValueRange<float>(0.5f, 5f)));
+        void Sync() => Settings = HeavyTrunnionPolicy.Sanitize(torque.Value, mass.Value, cost.Value, distance.Value);
+        Sync();
+        torque.SettingChanged += (_, _) => Sync();
+        mass.SettingChanged += (_, _) => Sync();
+        cost.SettingChanged += (_, _) => Sync();
+        distance.SettingChanged += (_, _) => Sync();
         Plugin.Info(
             I($"[Heavy trunnion] TorqueFactor={Settings.TorqueFactor:0.###} ExtraMassKg={Settings.ExtraMassKg:0.#} ") +
             I($"CostFactor={Settings.CostFactor:0.###} (cost {HeavyTrunnionPolicy.Cost(Settings):0.#}) ") +

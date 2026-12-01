@@ -63,7 +63,7 @@ internal static class MaterialFeature
     }
     internal static void Unload()
     {
-        Ready=false;ReliktSpentVisuals.Stop();
+        Ready=false;ReliktSpentVisuals.Stop();EraSurface.Clear();
         foreach(var owner in Owners)new Harmony(owner).UnpatchSelf();
         started=false;shellReady=()=>false;refreshArmour=()=>{};snapshot=()=>new(null,null,null,null,null);
     }
@@ -241,12 +241,12 @@ internal static class MaterialDatabase
         var family=MaterialMenuPresentation.Family(material.Id,ResponseUi.Find(material.Id)?.Kind??"","",original);
         return MaterialMenuPresentation.Label(material.Id,original,family);
     }
-    internal static List<ArmourMaterial> MenuItems(IEnumerable<ArmourMaterial> available,string selectedId,bool compositePlate=false,MaterialMenuVisibility.MenuGroup? group=null)
+    internal static List<ArmourMaterial> MenuItems(IEnumerable<ArmourMaterial> available,string selectedId,bool compositePlate=false,MaterialMenuVisibility.MenuGroup? group=null,bool includeArchived=false)
     {
         var bindings=MaterialFeature.ArmourSnapshot.Bindings?.Bindings;
         var source=available.Where(m=>MaterialMenuVisibility.Visible(m.Id,
             bindings?.Any(b=>b.MaterialId==m.Id)==true||
-            EraGeneratedDefinitions.Presets.Any(p=>p.PassiveMaterialId==m.Id),compositePlate)&&(group==null||MaterialMenuVisibility.GroupOf(m.Id)==group)).ToList();
+            EraGeneratedDefinitions.Presets.Any(p=>p.PassiveMaterialId==m.Id),compositePlate,!includeArchived&&MaterialAvailability.IsArchived(m.Id))&&(group==null||MaterialMenuVisibility.GroupOf(m.Id)==group)).ToList();
         var selected=MaterialMenuPresentation.Select(source.Select(m=>new MaterialMenuPresentation.Entry(m.Id,MenuLabel(m),m.MenuFamily,m.MenuContract,m.RegisteredMenuAlias)),selectedId);
         var ids=selected.Select(m=>m.Id).ToHashSet(StringComparer.Ordinal);
         return source.Where(m=>ids.Contains(m.Id)).OrderBy(m=>m.Id=="rha"?0:m.Id=="sheetMetal"?1:m.Id=="sand"?2:3)
@@ -338,7 +338,7 @@ internal static class MaterialPickerPanel
                 var selectedIndex = visible.FindIndex(
                     m => string.Equals(m.Id, currentId, StringComparison.Ordinal));
                 var hasPrompt=selectedIndex<0;
-                if(hasPrompt){labels.Add(MaterialMenuVisibility.CurrentPrompt(currentId,tooltipLabel));selectedIndex=0;}
+                if(hasPrompt){labels.Add(MaterialMenuVisibility.CurrentPrompt(currentId,tooltipLabel,MaterialAvailability.IsArchived(currentId)));selectedIndex=0;}
                 foreach (var material in visible)
                 {
                     var label=MaterialDatabase.MenuLabel(material) + " (" + ResponseUi.NativeDensityLabel(component, material.Id) + ")";
@@ -385,7 +385,7 @@ internal static class MaterialPickerPanel
                 // 0.22.14: "Open composer" and the composite plate status live here; the separate "Composite armour plate" block is gone.
                 Ui.Guard("Composite armour plate",()=>SprocketExpandedBallistics.RuntimeCompositePlate.DrawInMaterialBlock(__instance,ui));
                 ui.InfoField("Protection", materialTooltip, 1, UnityEngine.Color.white);
-                if(hasPrompt)ui.InfoField("Current material: "+tooltipLabel+(MaterialMenuVisibility.ComposerOnly(currentId)?" — Assigned by the Cassette Composer":". Select a player material to replace it."),1);
+                if(hasPrompt)ui.InfoField("Current material: "+tooltipLabel+(MaterialMenuVisibility.ComposerOnly(currentId)?" — Assigned by the Cassette Composer":MaterialAvailability.IsArchived(currentId)?" — Archived. Select a player material to replace it.":". Select a player material to replace it."),1);
 
                 var current = tooltipMaterial;
 
@@ -464,6 +464,7 @@ internal static class MaterialPickerPanel
     private static void AfterVehicleBuild(Vehicle __instance) =>
         Ui.Guard("Verify armour mass after vanilla build", () =>
         {
+            EraSurface.OnVehicleBuilt(__instance);
             foreach (var item in pendingMassUpdates.ToArray())
             {
                 var before = item.Value;

@@ -145,5 +145,113 @@ Near(BeltSupport.RestHeight(-.8f,-.03f,-.04f,.06f),-.77f,"Lowering hull raises n
 Near(BeltSupport.RestHeight(-.8f,1,-.04f,.06f),-.86f,"Native support upper stop");
 Near(BeltSupport.RestHeight(-.8f,-1,-.04f,.06f),-.76f,"Native support lower stop");
 Near(BeltSupport.RestHeight(-.8f,0,-.04f,.06f),-.8f,"Neutral support restored");
-Console.WriteLine($"PASS: {checks} geometry, control, progression, belt support and persistence checks. Native gameplay not exercised.");
+// v0.5.0/0.5.1: fast field copy, RollMax validation/compatibility, side roll clamping & proportional reset, preload & FitWithTarget parity.
+var fastCopy = settings.Copy();
+Check(fastCopy.Serialize() == settings.Serialize(), "Fast Copy matches JSON roundtrip");
+fastCopy.RollMax = .25f;
+Near(settings.RollMax, .06f, "Fast Copy is independent");
+var scratch = new HydroSettings();
+fastCopy.CopyTo(scratch);
+Check(scratch.Serialize() == fastCopy.Serialize(), "CopyTo copies every field including RollMax");
+Near(HydroSettings.Parse("{\"Version\":1,\"Enabled\":true}").RollMax, .06f, "Older 0.4.x saves default RollMax to 60mm");
+Check(!new HydroSettings { RollMax = -.01f }.IsValid(), "Reject negative RollMax");
+Check(!new HydroSettings { RollMax = .6f }.IsValid(), "Reject excessive RollMax");
+Check(!new HydroSettings { RollMax = float.NaN }.IsValid(), "Reject NaN RollMax");
+// Preload at neutral must remain exact even when a wheel is compressed with Progression > 0 (prevents forward sag after Home).
+var loadedAtNeutral = HydroSpring.FitWithTarget(1.2f, positive, 0f, 1.8f, settings);
+Check(loadedAtNeutral.StiffnessRatio > 1f, "Progression still increases dynamic stiffness under compression");
+Near(loadedAtNeutral.RestAngle, 1.2f, "Neutral preload stays exact under compression instead of sagging");
+var rollSettings = new HydroSettings { Enabled = true, Speed = .05f, FrontMin = -.08f, FrontMax = .10f, RearMin = -.08f, RearMax = .10f, RollMax = .06f };
+var rollCmd = new HeightCommands();
+for (int i = 0; i < 1000; i++) rollCmd.Step(rollSettings, 0, 0, 1, .02f);
+Near(rollCmd.Roll, .06f, "Lean right reaches RollMax");
+Near(rollCmd.At(.5f, true), .06f, "Lean right raises left track");
+Near(rollCmd.At(.5f, false), -.06f, "Lean right lowers right track equally");
+Near((rollCmd.At(1f, true) + rollCmd.At(1f, false)) * .5f, 0f, "Roll preserves mean front height");
+for (int i = 0; i < 1000; i++) rollCmd.Step(rollSettings, 0, 0, -1, .02f);
+Near(rollCmd.Roll, -.06f, "Lean left reaches -RollMax");
+Near(rollCmd.At(.5f, true), -.06f, "Lean left lowers left track");
+Near(rollCmd.At(.5f, false), .06f, "Lean left raises right track");
+rollCmd.Reset();
+for (int i = 0; i < 1000; i++) rollCmd.Step(rollSettings, 0, 0, 0, .02f);
+Near(rollCmd.Roll, 0f, "Reset returns Roll to neutral");
+Check(!rollCmd.Resetting, "Reset completes after Roll reaches zero");
+// Proportional reset: unequal Front/Rear/Roll return to 0 in lockstep so the hull never pitches forward mid-reset.
+var asym = new HeightCommands();
+var asymSettings = new HydroSettings { Enabled = true, IndependentControls = true, Speed = .04f, FrontMin = -.10f, FrontMax = .10f, RearMin = -.10f, RearMax = .10f, RollMax = .06f };
+for (int i = 0; i < 1000; i++) asym.Step(asymSettings, -1, 0, 0, .02f); // Front = -0.10
+for (int i = 0; i < 25; i++) asym.Step(asymSettings, 0, -1, 0, .02f);   // Rear = -0.02
+for (int i = 0; i < 50; i++) asym.Step(asymSettings, 0, 0, 1, .02f);    // Roll = +0.02 (within headroom)
+asym.Reset();
+asym.Step(asymSettings, 0, 0, 0, .05f); // halfway step: maxAbs=0.10, resetStep=0.004 -> scale=0.96
+Near(asym.Front / -.10f, asym.Rear / -.02f, "Proportional reset keeps Front/Rear ratio constant", .001f);
+for (int i = 0; i < 100; i++) asym.Step(asymSettings, 0, 0, 0, .02f); // ~2s is plenty at >=80mm/s
+Near(asym.Front, 0f, "Proportional reset finishes Front");
+Near(asym.Rear, 0f, "Proportional reset finishes Rear");
+Near(asym.Roll, 0f, "Proportional reset finishes Roll");
+Check(!asym.Resetting, "Proportional reset clears Resetting flag");
+// Roll headroom clamps symmetrically when raised near limit without changing mean height.
+for (int i = 0; i < 1000; i++) rollCmd.Step(rollSettings, 1, 0, 0, .02f);
+Near(rollCmd.Front, .10f, "Full lift before roll");
+rollCmd.Step(rollSettings, 0, 0, 1, .02f);
+Near(rollCmd.Roll, 0f, "No asymmetric roll when already at upper limit");
+rollCmd = new HeightCommands();
+for (int i = 0; i < 40; i++) rollCmd.Step(rollSettings, 1, 0, 0, .02f); // +0.04m lift, headroom to max=0.06m
+for (int i = 0; i < 1000; i++) rollCmd.Step(rollSettings, 0, 0, 1, .02f);
+Near(rollCmd.Roll, .06f, "Roll uses available headroom at raised height");
+for (int i = 0; i < 20; i++) rollCmd.Step(rollSettings, 1, 0, 0, .02f); // +0.02m more -> +0.06m lift, headroom=0.04m
+Near(rollCmd.Roll, .04f, "Raising further smoothly clamps existing roll to headroom");
+Near(rollCmd.At(1f, true), .10f, "Clamped roll never exceeds FrontMax");
+Near(rollCmd.At(1f, false), .02f, "Opposite side stays symmetric around mean height");
+rollCmd.Reset();
+rollCmd.Step(rollSettings, 0, 0, -1, .02f);
+Check(!rollCmd.Resetting, "Manual roll input interrupts reset");
+var f1 = HydroSpring.Fit(1.2f, positive, .05f, 1.5f, settings);
+var f2 = HydroSpring.FitWithTarget(1.2f, positive, .05f, 1.5f, settings);
+Near(f1.RestAngle, f2.RestAngle, "FitWithTarget RestAngle parity");
+Near(f1.StiffnessRatio, f2.StiffnessRatio, "FitWithTarget StiffnessRatio parity");
+Near(positive.AngleForHeight(.05f, settings.Reserve), f2.TargetAngle, "FitWithTarget TargetAngle parity");
+// v0.5.2: Auto-level pitch trim for nose-heavy / tail-heavy vehicles.
+Check(new HydroSettings().AutoLevel, "AutoLevel defaults to enabled");
+Check(HydroSettings.Parse("{\"Version\":1,\"Enabled\":true}").AutoLevel, "Older saves default AutoLevel to enabled");
+var noAuto = new HydroSettings { Enabled = true, AutoLevel = false };
+Check(!HydroSettings.Parse(noAuto.Serialize()).AutoLevel, "AutoLevel=false persists");
+var leveler = new AutoLevelController();
+// Nose-heavy: front sags 120mm, rear sags 40mm -> equilibrium should lift front by +40mm and lower rear by -40mm.
+float noseHeavyFront = .12f, noseHeavyRear = .04f;
+for (int i = 0; i < 400; i++)
+{
+    float effFront = noseHeavyFront - leveler.Trim;
+    float effRear = noseHeavyRear + leveler.Trim;
+    leveler.Step(true, true, effFront, effRear, .12f, .02f);
+}
+Check(leveler.Trim > .032f && leveler.Trim <= .042f, $"Nose-heavy auto-level converges near +40mm (got {leveler.Trim*1000:F1}mm)");
+Near(leveler.OffsetAt(1f), leveler.Trim, "Auto-level positive offset at front");
+Near(leveler.OffsetAt(.5f), 0f, "Auto-level zero offset at vehicle midpoint");
+Near(leveler.OffsetAt(0f), -leveler.Trim, "Auto-level equal negative offset at rear");
+// Airborne vehicle freezes trim without drifting.
+float heldTrim = leveler.Trim;
+for (int i = 0; i < 100; i++) leveler.Step(true, false, .20f, 0f, .12f, .02f);
+Near(leveler.Trim, heldTrim, "Auto-level freezes while airborne");
+// Respects maxTrim clamp on extreme imbalance.
+var clampedLeveler = new AutoLevelController();
+for (int i = 0; i < 500; i++) clampedLeveler.Step(true, true, .30f, 0f, .05f, .02f);
+Near(clampedLeveler.Trim, .05f, "Auto-level respects physical maxTrim cap");
+// Tail-heavy produces negative trim (raises rear, lowers front).
+var tailLeveler = new AutoLevelController();
+for (int i = 0; i < 400; i++)
+{
+    float effFront = .03f - tailLeveler.Trim;
+    float effRear = .11f + tailLeveler.Trim;
+    tailLeveler.Step(true, true, effFront, effRear, .12f, .02f);
+}
+Check(tailLeveler.Trim < -.032f && tailLeveler.Trim >= -.042f, $"Tail-heavy auto-level converges near -40mm (got {tailLeveler.Trim*1000:F1}mm)");
+// Small noise inside deadband leaves balanced vehicle completely still.
+var quietLeveler = new AutoLevelController();
+for (int i = 0; i < 100; i++) quietLeveler.Step(true, true, .052f, .048f, .12f, .02f);
+Near(quietLeveler.Trim, 0f, "Deadband ignores small front/rear noise");
+// Disabling smoothly decays trim back to zero.
+for (int i = 0; i < 200; i++) leveler.Step(false, true, .12f, .04f, .12f, .02f);
+Near(leveler.Trim, 0f, "Disabling auto-level smoothly returns trim to zero");
+Console.WriteLine($"PASS: {checks} geometry, control, roll, auto-level, progression, belt support and persistence checks. Native gameplay not exercised.");
 record LayoutTest(float Diameter, float Width, int Count, int Forward, int Spacing);

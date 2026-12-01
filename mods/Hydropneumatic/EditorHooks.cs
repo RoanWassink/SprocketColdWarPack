@@ -1,15 +1,22 @@
+using System.Globalization;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
 using Sprocket.UI;
 using Sprocket.Vehicles;
 using Sprocket.Vehicles.Tracks;
 using Sprocket.Vehicles.Tracks.Editor;
+using UnityEngine;
 
 namespace SprocketHydropneumatic;
 
 [HarmonyPatch]
 internal static class EditorHooks
 {
+    private static readonly string MinimumDateLabel =
+        HydroEraPolicy.MinimumDate.ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
+    private static readonly Color HintColour = new(.72f, .72f, .72f);
+    private static bool expanded = true;
+
     [HarmonyPostfix, HarmonyPatch(typeof(TrackEditor), nameof(TrackEditor.OnGUI))]
     private static void Draw(TrackEditor __instance, IGUILayout __0)
     {
@@ -22,71 +29,125 @@ internal static class EditorHooks
             var blueprint = __instance.blueprint;
             if (ui == null || blueprint == null) return;
             var vehicle = track.Vehicle;
-            if (!HydroEraAccess.Allowed(track))
+            __0.EndAllDropdowns();
+            __0.BeginDropdown("Hydropneumatic", expanded,
+                DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>((Action<bool>)(v => expanded = v)));
+            try
             {
-                ui.Header("Hydropneumatic suspension");
-                ui.EndRow();
-                ui.InfoField("Requires a valid vehicle date from 3 September 1945", Math.Max(1, ui.ColumnCount));
-                ui.EndRow();
-                return;
-            }
-            var settings = Profiles.Get(blueprint);
-            settings.Enabled = true;
-            ui.Header("Hydropneumatic suspension");
-            ui.EndRow();
-            var defaultTip = new UITooltip("HPS defaults", "Reset only hydraulic limits and ride settings. Keep the wheels and normal suspension geometry.");
-            ui.Button("Reset HPS settings", DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>((Action)(() =>
-                Apply(__instance, vehicle, new HydroSettings { Enabled = true }))), ref defaultTip);
-            ui.EndRow();
-            ui.Header("Controls");
-            ui.EndRow();
-            ui.ToggleField("Independent front and rear controls", settings.IndependentControls,
-                DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>((Action<bool>)(enabled =>
+                if (!HydroEraAccess.Allowed(track))
                 {
-                    var next = Profiles.Get(__instance.blueprint).Copy();
-                    next.IndependentControls = enabled;
-                    Apply(__instance, vehicle, next);
-                })), "Off: HPS Raise/Lower adjusts tank height; Tilt forward/back adjusts pitch. On: Raise/Lower controls the front; Tilt forward/back controls the rear. Bindings: Settings keybind menu, HPS labels.");
-            ui.EndRow();
-            foreach (var line in RuntimeHydro.ControlLabels(settings.IndependentControls))
-            {
-                ui.EndRow(); ui.InfoField(line, Math.Max(1, ui.ColumnCount)); ui.EndRow();
+                    ui.InfoField($"Requires a valid vehicle date from {MinimumDateLabel}", 1, HintColour);
+                    return;
+                }
+                var settings = Profiles.Get(blueprint);
+                settings.Enabled = true;
+
+                ui.ToggleField("Auto-level pitch", settings.AutoLevel,
+                    DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>((Action<bool>)(enabled =>
+                    {
+                        var current = Profiles.Get(__instance.blueprint);
+                        if (enabled == current.AutoLevel) return;
+                        var next = current.Copy();
+                        next.AutoLevel = enabled;
+                        Apply(__instance, vehicle, next, redraw: false);
+                    })), "Automatically balances front and rear suspension sag on nose-heavy or tail-heavy vehicles while staying parallel to slopes.");
+
+                ui.ToggleField("Independent front / rear", settings.IndependentControls,
+                    DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>((Action<bool>)(enabled =>
+                    {
+                        var current = Profiles.Get(__instance.blueprint);
+                        if (enabled == current.IndependentControls) return;
+                        var next = current.Copy();
+                        next.IndependentControls = enabled;
+                        Apply(__instance, vehicle, next, redraw: true);
+                    })), "Off: Raise/Lower adjusts tank height; Tilt forward/back adjusts pitch. On: Raise/Lower controls front; Tilt controls rear. Lean left/right adjusts side roll in both modes. Bindings: Settings -> Controls -> Mod keybinds.");
+
+                foreach (var line in RuntimeHydro.ControlLabels(settings.IndependentControls))
+                    ui.InfoField(line, 1, HintColour);
+
+                Slider(ui, __instance, vehicle, "Front lower (mm)", -settings.FrontMin * 1000, 0, 500, (s,v) => s.FrontMin = -v * .001f);
+                Slider(ui, __instance, vehicle, "Front raise (mm)", settings.FrontMax * 1000, 0, 500, (s,v) => s.FrontMax = v * .001f);
+                Slider(ui, __instance, vehicle, "Rear lower (mm)", -settings.RearMin * 1000, 0, 500, (s,v) => s.RearMin = -v * .001f);
+                Slider(ui, __instance, vehicle, "Rear raise (mm)", settings.RearMax * 1000, 0, 500, (s,v) => s.RearMax = v * .001f);
+                Slider(ui, __instance, vehicle, "Side lean (mm)", settings.RollMax * 1000, 0, 500, (s,v) => s.RollMax = v * .001f);
+
+                if (TryEstimateArmRange(track, settings.Reserve, out float estMinMm, out float estMaxMm))
+                    ui.InfoField($"Estimated arm travel: {estMinMm:0} to +{estMaxMm:0} mm (depends on load)", 1, HintColour);
+
+                Slider(ui, __instance, vehicle, "Wheel travel (mm)", settings.Stroke * 1000, 20, 1000, (s,v) => s.Stroke = v * .001f);
+                Slider(ui, __instance, vehicle, "Reserve (mm)", settings.Reserve * 1000, 0, 150, (s,v) => s.Reserve = v * .001f);
+                Slider(ui, __instance, vehicle, "Speed (mm/s)", settings.Speed * 1000, 5, 200, (s,v) => s.Speed = v * .001f);
+                Slider(ui, __instance, vehicle, "Firmness", settings.Stiffness, .25f, 4, (s,v) => s.Stiffness = v);
+                Slider(ui, __instance, vehicle, "Progression", settings.Progression, 0, 3, (s,v) => s.Progression = v);
+                Slider(ui, __instance, vehicle, "Damping", settings.Damping, .25f, 4, (s,v) => s.Damping = v);
+
+                var defaultTip = new UITooltip("HPS defaults", "Reset only hydraulic limits and ride settings. Keep the wheels and normal suspension geometry.");
+                ui.Button("Reset HPS settings", DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>((Action)(() =>
+                    Apply(__instance, vehicle, new HydroSettings { Enabled = true }, redraw: true))), ref defaultTip);
             }
-            ui.Header("Front height limits");
-            Slider(ui, __instance, vehicle, settings, "Maximum lowering (mm)", -settings.FrontMin * 1000, 0, 500, (s,v) => s.FrontMin = -v * .001f);
-            Slider(ui, __instance, vehicle, settings, "Maximum raising (mm)", settings.FrontMax * 1000, 0, 500, (s,v) => s.FrontMax = v * .001f);
-            ui.Header("Rear height limits");
-            Slider(ui, __instance, vehicle, settings, "Maximum lowering (mm)", -settings.RearMin * 1000, 0, 500, (s,v) => s.RearMin = -v * .001f);
-            Slider(ui, __instance, vehicle, settings, "Maximum raising (mm)", settings.RearMax * 1000, 0, 500, (s,v) => s.RearMax = v * .001f);
-            ui.Header("Height adjustment");
-            Slider(ui, __instance, vehicle, settings, "Total wheel travel (mm)", settings.Stroke * 1000, 20, 1000, (s,v) => s.Stroke = v * .001f);
-            Slider(ui, __instance, vehicle, settings, "Travel kept in reserve (mm)", settings.Reserve * 1000, 0, 150, (s,v) => s.Reserve = v * .001f);
-            Slider(ui, __instance, vehicle, settings, "Height change speed (mm/s)", settings.Speed * 1000, 5, 200, (s,v) => s.Speed = v * .001f);
-            ui.Header("Ride feel");
-            Slider(ui, __instance, vehicle, settings, "Spring firmness", settings.Stiffness, .25f, 4, (s,v) => s.Stiffness = v);
-            Slider(ui, __instance, vehicle, settings, "Firmness when compressed", settings.Progression, 0, 3, (s,v) => s.Progression = v);
-            Slider(ui, __instance, vehicle, settings, "Bounce damping", settings.Damping, .25f, 4, (s,v) => s.Damping = v);
+            finally { __0.EndDropdown(); }
         }
         catch (Exception ex) { RuntimeHydro.Warn("Suspension editor", ex); }
     }
 
-    private static void Slider(IGUIElementDrawer ui, TrackEditor editor, IVehicleGateway vehicle,
-        HydroSettings settings, string label, float value, float min, float max, Action<HydroSettings,float> setter)
+    private static bool TryEstimateArmRange(TrackAssembly track, float reserve, out float minMm, out float maxMm)
     {
-        ui.EndRow();
-        ui.InfoField(label, Math.Max(1, ui.ColumnCount));
-        ui.EndRow();
-        ui.Slider("", value, min, max, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<float>>((Action<float>)(v =>
+        minMm = 0; maxMm = 0;
+        try
+        {
+            var mounts = track.Suspensions?.Assemblies;
+            if (mounts == null) return false;
+            int mountCount = mounts.Cast<Il2CppSystem.Collections.Generic.IReadOnlyCollection<WheelMount>>().Count;
+            float commonMin = float.NegativeInfinity, commonMax = float.PositiveInfinity;
+            bool found = false;
+            for (int m = 0; m < mountCount; m++)
+            {
+                var arms = mounts[m]?.Suspension?.arms;
+                if (arms == null) continue;
+                for (int a = 0; a < arms.Length; a++)
+                {
+                    var arm = arms[a];
+                    if (arm == null) continue;
+                    float length = arm.ArmLength;
+                    if (!float.IsFinite(length) || length <= 0) continue;
+                    if (length > 10f) length *= .001f;
+                    float targetAngle = arm.lockArmAngle ? -arm.armPreBendAngle : (arm.BlueprintSlot?.Blueprint?.TargetAngle ?? arm.TargetAngle);
+                    float reference = (MathF.PI * .5f + targetAngle * MathF.PI / 180f) * (arm.ForwardFacing ? 1 : -1);
+                    var results = arm.SpringResults;
+                    float up = MathF.Abs(results.MaxUpTravelAngle);
+                    float down = MathF.Abs(results.MaxDownTravelAngle);
+                    if (!float.IsFinite(up) || !float.IsFinite(down) || up + down <= .01f) continue;
+                    float minA = reference - MathF.Max(up, down);
+                    float maxA = reference + MathF.Max(up, down);
+                    var geom = new SpringGeometry(length, reference, minA, maxA).ConstrainToReferenceBranch();
+                    if (!geom.Valid) continue;
+                    var range = geom.HeightRange(reserve);
+                    if (range.Min > commonMin) commonMin = range.Min;
+                    if (range.Max < commonMax) commonMax = range.Max;
+                    found = true;
+                }
+            }
+            if (!found || commonMin > commonMax) return false;
+            minMm = commonMin * 1000f;
+            maxMm = commonMax * 1000f;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static void Slider(IGUIElementDrawer ui, TrackEditor editor, IVehicleGateway vehicle,
+        string label, float value, float min, float max, Action<HydroSettings,float> setter)
+    {
+        ui.Slider(label, value, min, max, DelegateSupport.ConvertDelegate<Il2CppSystem.Action<float>>((Action<float>)(v =>
         {
             // Read fresh state: several UI callbacks can run before redraw.
             var next = Profiles.Get(editor.blueprint).Copy();
             setter(next, Math.Clamp(v, min, max));
-            Apply(editor, vehicle, next);
+            Apply(editor, vehicle, next, redraw: false);
         })));
-        ui.EndRow();
     }
 
-    private static void Apply(TrackEditor editor, IVehicleGateway vehicle, HydroSettings settings)
+    private static void Apply(TrackEditor editor, IVehicleGateway vehicle, HydroSettings settings, bool redraw)
     {
         if (!settings.IsValid()) return;
         var objects = vehicle.ObjectReader.Items;
@@ -105,7 +166,8 @@ internal static class EditorHooks
         }
         Profiles.Set(editor.blueprint, settings.Copy());
         editor.blueprint.MarkModified();
-        // The native slider owns a Property edit until pointer-up. Rebuilding the
-        // panel here replaces that Property mid-drag and makes EndEdit fail.
+        // Only redraw on button/toggle clicks, never during slider drags (replacing
+        // the native Property mid-drag makes PropertyFieldSlider.OnSliderEndDrag fail).
+        if (redraw) editor.RequestRedraw();
     }
 }

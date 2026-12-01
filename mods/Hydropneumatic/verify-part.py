@@ -2,9 +2,10 @@ import argparse,json,pathlib,xml.etree.ElementTree as ET
 base=pathlib.Path(__file__).parent
 part=json.loads((base/'assets/hydropneumaticSuspensionPart.json').read_text(encoding='utf-8'))
 parser=argparse.ArgumentParser()
-parser.add_argument('--game-dir',default=r'C:\Program Files (x86)\Steam\steamapps\common\Sprocket')
+parser.add_argument('--game-dir',default=r'E:\SteamLibrary\steamapps\common\Sprocket')
 game=pathlib.Path(parser.parse_args().game_dir)/'Sprocket_Data/StreamingAssets/Parts'
 assert part['guid']=='75f3d8e2-6c19-4b27-9f50-481c6a8d02b4'
+assert part['date']=='1967.01.01', f"Unexpected part date: {part.get('date')}"
 assert part['type']=='suspension' and 'suspension' in part['tags']
 schema_reference=json.loads((game/'hvssPart.json').read_text(encoding='utf-8-sig'))
 assert part['v']==schema_reference['v'], 'Use tested native part schema version'

@@ -1,5 +1,72 @@
 # Expanded Ballistics
 
+## 0.22.120 (Army-Green Unpainted ERA Surface)
+
+- **Updated placeable ERA procedural surface (`EraSurfaceTextureData.cs`, `tests/Feat022114EraSurfaceTests.cs`):**
+  - Replaced the dark metallic grey rolled-steel default surface with a clean satin army-green / olive-drab painted finish (`RGB ~98, 104, 70`, Kontakt-1 style) for unpainted ERA blocks.
+  - Tuned PBR channels for painted military steel: low dielectric metallic (`~0.08`), satin paint roughness (`~0.49`), subtle smooth micro-relief without coarse pits or scratches, and clean high `DPM.b` paint coverage (`~0.965`) so chosen tank camouflages continue to paint ERA blocks evenly.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.119 (Clean APHE Stock Label)
+
+- **Removed pre-release `"APHE (enhanced spall)"` label (`ReleaseProfiles.cs`, `ShellProfiles.cs`, `ShellConfigMigration.cs`, `tests/Feat022104ApheDetonationTests.cs`):**
+  - Updated `ShellProfiles.CreateDefault` and `ShellConfigMigration.EnsureApheProfile` to use `"APHE"`.
+  - Added `"aphe": "APHE (enhanced spall)" -> "APHE"` to `ReleaseProfiles.Upgrade` (preserving custom names and settings) and synced recognized stock label renames into the sibling `sprocket.expandedballistics.modules.json` so the Shell Editor opens cleanly without a conflict banner.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.118 (APHE Multi-Hop Ricochet Gouge Guard)
+
+- **APHE ricochet gouge-chain fix (`ApheRules.cs`, `RuntimeSpall.cs`, `tests/Feat022104ApheDetonationTests.cs`):**
+  - Fixed a second ricochet case where Sprocket's ricochet continuation fragment (`0x101`) traverses a solid gouge segment (e.g. `83.1 mm` through an angled plate), re-runs penetration (`0x141`), and spawns a `PenetrationPrecomputed` child (`0x181`) whose grandparent — not immediate parent — carried `Deflected | Embedded`.
+  - Added `ApheRules.HasDeflectedSolidAncestor` to walk the fragment parent chain across solid steps back to Air; any `Deflected`/`Embedded`/`Killed` ancestor blocks both RHA accumulation (`ShouldCommitBlockRha`) and fuse arming (`CanArmFuseOnSolidExit`), while preserving genuine shot-traps that cross Air into a new plate.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.117 (APHE Ricochet Fuse Guard)
+
+- **APHE ricochet detonation fix (`ApheRules.cs`, `RuntimeSpall.cs`, `tests/Feat022104ApheDetonationTests.cs`):**
+  - Fixed a bug where an APHE shell that ricocheted off outer armour could still arm its fuse and detonate inside the vehicle.
+  - Solid plate RHA thickness is now staged in `ApheShotState.PendingBlockRhaMm` during `GetNextMaterialBlock` and only committed to `AccumulatedRhaMm` via `ApheRules.ShouldCommitBlockRha` when native `SimulateFragment` confirms `FragmentFlag.Penetrated` without `Deflected`, `Embedded`, or `Killed`.
+  - Fuse arming on solid exit now goes through `ApheRules.CanArmFuseOnSolidExit`, requiring `FragmentFlag.PenetrationPrecomputed` on the solid child (present on real penetrations, absent on native ricochet gouge-exits) and verifying the parent fragment was not `Deflected`, `Embedded`, or `Killed`. Shot-traps (ricochet followed by a genuine penetration into thinner armour) continue to arm and detonate normally.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.116 (Add & Archive Shells and Simple Materials)
+
+- **Shell archiving (`ShellProfiles.cs`, `ModularShellDraft.cs`, `ShellEraSelection.cs`, `ShellEditorText.cs`, `ShellEditorModel.cs`, `ShellEditorPanel.cs`, `RuntimeShellSelection.cs`, `RuntimeShellEra.cs`, `ShellEditorDraft.cs`):**
+  - Added `archived` boolean flag on shell profiles (`shells.json` + `modules.json`). Archiving a saved shell hides it from cannon dropdowns, mixed ammo loadout pickers, and the Armour Simulator while keeping its ID valid so saved vehicles load and fire normally (and retaining it in dropdowns via `keep` when a loaded vehicle already uses it).
+  - Raised `ShellProfiles.MaximumProfiles` from `32` to `128` so archiving stock or custom shells does not crowd out new custom shells.
+  - Added **Archive** / **Restore** actions (plus `Del` shortcut and row `✕` button) and a **Show archived (N)** toggle in the UI Kit Shell Editor; duplicating an archived shell creates an active draft.
+- **Simple materials add, duplicate & archive (`Material\MaterialEditorDraft.cs`, `Material\MaterialEditorModel.cs`, `Material\MaterialEditorPanel.cs`, `Material\MaterialAvailability.cs`, `Material\MaterialMenuVisibility.cs`, `Material\MaterialEditorRefresh.cs`, `Material\MaterialFeature.cs`, `Material\MaterialEditorSession.cs`, `CassetteComposerPanel.cs`):**
+  - Added **New material** (`Ctrl+N`) and **Duplicate** (`Ctrl+D`) in the UI Kit Material Editor to create custom passive simple materials (`sprocketCustomMaterial<N>`), writing native `SprocketCustomMaterial<N>.json` in `Technology/` and refreshing the live game immediately on Save.
+  - Added **Delete** for unsaved drafts and **Archive** / **Restore** (`Del` and row `✕`, with **Show archived (N)** toggle) for saved materials (except `rha`, the native fallback). Archived materials are stored in `sprocket.expandedballistics.materials.editor.json` and hidden from plate pickers and the Cassette Composer new-layer picker while keeping their `Technology/*.json` intact so saved vehicles still load.
+  - Added per-item pending edit/error tracking, dirty summary + close confirmation (`ConfirmIfDirty`), and session reload after Save so repeated edits/adds work cleanly in one session.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.115 (Solid Block Wedge Layer Bands & Combat Report Path Thickness)
+
+- Fixed `[Solid block]` Combat Report & Forensic thickness reporting on wedges and tapered 3D shapes (`CombatReportView.cs`, `CombatForensics.cs`):
+  - `CombatReportView` now displays the actual paid solid path length (e.g. `680 mm`) in the `Thickness` column for `[Solid block]` rows instead of `paidPath * cos(surfaceAngle)` (which collapsed a `680 mm` `68.5°` Strv 122 turret wedge to `249 mm`).
+  - `CombatForensics` marks native `[Solid block]` layers (`NativeSolid = true`, `JsonIgnore`), shows `obliquity <angle>° · <path> mm along the shot line` without fake flat-plate normal-thickness obliquity findings, while keeping legacy `SolidMarker` (`0.22.81`) and standard flat/layered composite plates unchanged.
+- Fixed `[Solid block]` layer overlay bands on wedges (`SolidBlockOverlay.cs`, `RuntimeComposerFill.cs`):
+  - Tapered wedge pieces with sharp front-to-back rims and without parallel side walls now project clean depth bands (`0` at the outer tip to `1` at the mounting/back face, including side-mounted turret wedges via `vehicleCentre`), eliminating rim-probe noise (`0.25–0.80`) and keeping straight boxes and angled hull glacis blocks on the existing per-ray path.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations); ballistics (`ProtectionFactorTable`, `NativeMaterialIntervals`, `RuntimeSolidCollider`) unchanged.
+
+## 0.22.114 (ERA Rolled-Steel PBR Textures & Reload Camo Paint Persistence)
+
+- Fixed placeable ERA and composite side modules losing vehicle camo after saving/reloading (`Material\EraSurface.cs`, `EraSurfaceSyncPolicy.cs`):
+  - Calling `VehicleMaterialPainter.Process(material, transform)` clears native `requiresProcess` while an async camo `PaintJobLoader` texture load is still in flight; `EraSurface.Apply` previously called `MarkMaterialModified` before `Process(...)`, wiping the pending full-vehicle repaint so loaded ERA bricks remained at `_PaintCondition = -1`.
+  - Now validates live `Material` references, preserves `requiresProcess` after `Process(...)` whenever pending, unpainted, or loading, and reconciles paint against the vehicle's own exterior material across the existing `Vehicle.Build` (`MaterialPickerPanel.AfterVehicleBuild`) and `Player.GameLateUpdate` (`ReliktPrototype.DeferredTick`) hooks, with proper asset cleanup in `MaterialFeature.Unload` (`EraSurface.Clear`).
+- Replaced the 1×1 white placeholder maps with a seamless 512×512 procedural rolled-armour steel PBR texture set (`EraSurfaceTextureData.cs`):
+  - **Without camo:** dark parkerized/primed rolled armour steel (`BaseColour`) with physical AO/roughness/metallic variation (`ARM`) and fine brushed/pitted tangent-space normals (`NormalMap`), eliminating the bright white default look.
+  - **Under camo:** tangent-space surface detail (`NormalMap`), AO/roughness modulation (`ARM`), natural dirt/wear masks (`DPM`), and subtle paint-weight modulation (`DPM.b` ~`0.89–0.96`) let the steel surface subtly influence painted ERA under directional lighting while staying true to the tank's camo.
+  - Optional user PNG overrides (`era-surface-base.png`, `era-surface-arm.png`, `era-surface-normal.png`, `era-surface-dpm.png`) in `era-assets/` fall back cleanly to the procedural maps.
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
+## 0.22.113 (Readable Carousel / Ammo-Rack Multi-Shell Hit Summary)
+
+- Collapsed repeated consecutive crossings of the same standalone ammunition module (`basket` / carousel autoloader or `ammoRack` / ammunition stowage) separated only by air gaps into a single readable layer (`Basket (hit 13 shells)` / `Ammunition stowage (hit N shells)`) in both Forensic (`CombatForensics.cs`) and the Combat Report table (`CombatHitProjection.cs`, `CombatReportView.cs`), preserving exact entry/exit penetration and absorbed totals and preventing right-edge label stacking in Forensic SVG diagrams.
+- Fixed ordinal suffix formatting in `CombatLayerContinuity.Suffix` for crossings above 20 (`21st`, `22nd`, `23rd`).
+- 0 new Harmony hooks (stays at 48 `[HarmonyPatch` annotations).
+
 ## 0.22.112 (Redesigned HE / HESH Combat Report, Forensic Blast Diagram & Cause-Grouped Damage)
 
 - Cause-grouped damage summary (`CombatDamageSummary.cs`):

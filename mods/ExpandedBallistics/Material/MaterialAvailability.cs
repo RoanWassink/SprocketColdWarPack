@@ -20,6 +20,8 @@ internal static class MaterialAvailability
     }
 
     internal static readonly Dictionary<string,string> CustomLabels=new(StringComparer.Ordinal);
+    internal static readonly HashSet<string> ArchivedIds=new(StringComparer.Ordinal);
+    internal static bool IsArchived(string? id)=>!string.IsNullOrEmpty(id)&&ArchivedIds.Contains(id);
     internal static string Label(string id, string fallback) => CustomLabels.TryGetValue(id,out var custom) ? custom : id switch
     {
         "ebWood" => "Wood",

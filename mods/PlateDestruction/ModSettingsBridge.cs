@@ -57,19 +57,40 @@ internal static class ModSettingsBridge
             Add(p.BreakEnabled,"Destruction","Destruction enabled");
             Add(p.WholeTankDestructible,"Destruction","Whole tank destructible by default");
             Add(p.BlastHoleMode,"Destruction","Blast hole mode");
-            Add(p.BlastHoleMaxRadiusM,"Destruction","Max blast hole radius (m)",step:0.01f);
+            Add(p.BlastDestructionFactor,"Destruction","HE destruction factor (scales with TNT)",step:0.05f);
+            Add(p.ShockwaveImpulseScale,"Destruction","Blast shockwave tank push",step:0.1f);
+            Add(p.DetachUnsupportedAddonPlates,"Destruction","Detach floating composite/addon plates");
+            Add(p.BlastHoleMaxRadiusM,"Destruction","Base max blast hole radius (m)",step:0.05f,advanced:true);
             Add(p.BreachCrewDamageEnabled,"Destruction","Behind-breach crew & module damage");
             Add(p.BreachDamageScale,"Destruction","Behind-breach damage multiplier",step:0.1f,visibleWhen:()=>p.BreachCrewDamageEnabled.Value);
             Add(p.StripEraOnBlast,"Destruction","Strip ERA blocks on HE/HESH blast");
             Add(p.EraStripRadiusPer100mm,"Destruction","ERA strip radius per 100 mm (m)",step:0.05f,advanced:true,visibleWhen:()=>p.StripEraOnBlast.Value);
+            Add(p.RunningGearDestructionEnabled,"Destruction","Blow off wheels, sprockets & suspension");
+            Add(p.BreakTrackOnWheelLoss,"Destruction","Snap track on wheel/sprocket loss",visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
+            Add(p.SimulateMissingWheels,"Destruction","Simulate missing wheels in physics",visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
+            Add(p.RunningGearStrength,"Destruction","Roadwheel & suspension strength",step:5f,advanced:true,visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
+            Add(p.CannonDetachEnabled,"Destruction","Detach & drop cannon on mount loss / heavy blast");
+            Add(p.CannonMountStrength,"Destruction","Cannon & mantlet mount strength",step:10f,advanced:true,visibleWhen:()=>p.CannonDetachEnabled.Value);
+            Add(p.ModuleDestructionEnabled,"Destruction","Destroy engine, transmission, modules & fittings");
+            Add(p.ModuleIncludeOpticsAndHatches,"Destruction","Include optics, cupolas & hatches",visibleWhen:()=>p.ModuleDestructionEnabled.Value);
+            Add(p.PowertrainStrength,"Destruction","Engine & transmission blast strength",step:10f,advanced:true,visibleWhen:()=>p.ModuleDestructionEnabled.Value);
+            Add(p.TurretDetachEnabled,"Destruction","Blow off turret on ring blast / hull loss");
+            Add(p.TurretDetachStrength,"Destruction","Turret ring blast strength",step:20f,advanced:true,visibleWhen:()=>p.TurretDetachEnabled.Value);
             Add(p.BreachMmAt100,"Destruction","Fallback 100 mm HE breach (mm RHA)",step:1f,advanced:true);
             Add(p.HeatBlastScale,"Destruction","HEAT visual blast scale",step:0.05f,advanced:true);
 
             // Visuals & Debris
+            Add(p.PenetrationHolesEnabled,"Visuals & Debris","Kinetic & HEAT see-through holes");
+            Add(p.PenetrationHoleScale,"Visuals & Debris","Penetration hole size scale",step:0.05f,visibleWhen:()=>p.PenetrationHolesEnabled.Value);
+            Add(p.PenetrationGlowEnabled,"Visuals & Debris","Glowing molten rim & scorch ring",visibleWhen:()=>p.PenetrationHolesEnabled.Value);
+            Add(p.PenetrationGlowDurationS,"Visuals & Debris","Molten rim cooldown (s)",step:5f,advanced:true,visibleWhen:()=>p.PenetrationHolesEnabled.Value&&p.PenetrationGlowEnabled.Value);
+            Add(p.HideDecalsOnHoles,"Visuals & Debris","Hide black decals over punched holes",advanced:true,visibleWhen:()=>p.PenetrationHolesEnabled.Value);
+            Add(p.BarrelDamageEnabled,"Visuals & Debris","Cannon barrel holes & damage");
             Add(p.DentEnabled,"Visuals & Debris","Visual dents & craters");
             Add(p.DentNonDestructiblePlates,"Visuals & Debris","Dent non-destructible plates",visibleWhen:()=>p.DentEnabled.Value);
             Add(p.RimCapsEnabled,"Visuals & Debris","Solid torn armor cross-sections");
             Add(p.DebrisEnabled,"Visuals & Debris","Flying debris pieces");
+            Add(p.MaxCount,"Visuals & Debris","Max simultaneous debris pieces",step:4f,advanced:true,visibleWhen:()=>p.DebrisEnabled.Value);
             Add(p.TearCurlDepthMm,"Visuals & Debris","Torn edge curl depth (mm)",step:5f,advanced:true);
             Add(p.DebrisWarpMm,"Visuals & Debris","Debris bend & warp (mm)",step:5f,advanced:true);
 
@@ -81,7 +102,7 @@ internal static class ModSettingsBridge
 
             // Diagnostics
             Add(p.LogDamage,"Diagnostics","Log blast & breach damage");
-            Add(p.DetailedLogging,"Diagnostics","Detailed diagnostic logging",advanced:true);
+            Add(p.DetailedLogging,"Diagnostics","Detailed diagnostic logging");
 
             Plugin.Info($"[SETTINGS] registered {count} setting(s) in Sprocket Mod Settings.");
         }

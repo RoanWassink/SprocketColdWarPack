@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <Version>0.1.5</Version>
+    <Authors>Nero</Authors>
+    <Company>Nero</Company>
+    <Copyright>Nero</Copyright>
+    <Product>Sprocket Tactical AI</Product>
+    <AssemblyName>SprocketTacticalAI</AssemblyName>
+    <RootNamespace>SprocketTacticalAI</RootNamespace>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/SprocketTacticalAI/src</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <OutputPath>../build/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)../../../gameref</GameDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(GameDir)/BepInEx/core/*.dll" Exclude="$(GameDir)/BepInEx/core/TerraFX*.dll;$(GameDir)/BepInEx/core/dobby.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(GameDir)/BepInEx/interop/*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -21,7 +21,13 @@ public sealed partial class Runtime
         internal GameObject Pivot=null!;internal DebrisBody Body=null!;internal readonly List<Mesh> Meshes=new();
         internal int Vuid;internal string Side="";internal Vector3 Axis;internal double SpinDeg;internal bool Landed;
     }
+    private sealed class KineticHoleReq
+    {
+        internal Tracked T=null!;internal VehicleComponent Comp=null!;internal int Vuid;internal PlateSide Side;
+        internal Vector3 Pos,Dir,SpawnPos;internal bool HasSpawn;internal int CalibreMm;internal double EnergyMJ;internal bool IsExit,AlsoPunchFarExit;
+    }
     private readonly List<DentReq> dentQueue=new();
+    private readonly List<KineticHoleReq> kineticHoleQueue=new();
     private readonly Dictionary<(long,int),DentSet> dents=new();
     private LogBudget dentBudget=new(150,50);
     private Hit? lastDestructible;
@@ -66,6 +72,350 @@ public sealed partial class Runtime
     }
 
     // ---- dents -----------------------------------------------------------------------------------------------
+    private void EnqueueKineticHole(KineticHoleReq req)
+    {
+        if(kineticHoleQueue.Count>=32)kineticHoleQueue.RemoveAt(0);
+        kineticHoleQueue.Add(req);
+    }
+    private void ProcessKineticHoles()
+    {
+        if(kineticHoleQueue.Count==0)return;
+        var p=Plugin.Instance;
+        int maxPerFrame=Math.Clamp(p.MaxDentsPerFrame.Value+2,2,16);
+        double budgetMs=Math.Clamp(p.DentFrameBudgetMs.Value*1.5,1.0,50.0);
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        int processed=0;
+        while(kineticHoleQueue.Count>0&&DentQueuePolicy.ShouldContinueFrame(processed,maxPerFrame,sw.Elapsed.TotalMilliseconds,budgetMs))
+        {
+            var r=kineticHoleQueue[0];
+            kineticHoleQueue.RemoveAt(0);
+            Safe("kinetic hole",()=>ExecuteKineticHole(r));
+            processed++;
+        }
+    }
+    private void QueueKineticHole(Tracked t,VehicleComponent comp,int vuid,PlateSide side,Vector3 pos,Vector3 dir,int calibreMm,double energyMJ,bool isExit,bool alsoPunchFarExit=false,Vector3 spawnPos=default,bool hasSpawn=false)
+    {
+        if(!Plugin.Instance.PenetrationHolesEnabled.Value)return;
+        EnqueueKineticHole(new KineticHoleReq{T=t,Comp=comp,Vuid=vuid,Side=side,Pos=pos,Dir=dir,SpawnPos=spawnPos,HasSpawn=hasSpawn,CalibreMm=calibreMm,EnergyMJ=energyMJ,IsExit=isExit,AlsoPunchFarExit=alsoPunchFarExit});
+    }
+    private static V3 TriNormalOf(SubdivMesh sm,int tri,V3 fallback)
+    {
+        if(tri>=0&&tri*3+2<sm.FlatTris.Length)
+        {
+            int ia=sm.FlatTris[tri*3],ib=sm.FlatTris[tri*3+1],ic=sm.FlatTris[tri*3+2];
+            int vc=sm.FlatBasis.Length;
+            if(ia>=0&&ib>=0&&ic>=0&&ia<vc&&ib<vc&&ic<vc)
+            {
+                var n=VM.Cross(VM.Sub(sm.FlatBasis[ib],sm.FlatBasis[ia]),VM.Sub(sm.FlatBasis[ic],sm.FlatBasis[ia]));
+                if(VM.Len(n)>1e-10)return VM.Norm(n,fallback);
+            }
+        }
+        return fallback;
+    }
+    private void ExecuteKineticHole(KineticHoleReq r)
+    {
+        var p=Plugin.Instance;if(!p.PenetrationHolesEnabled.Value)return;
+        if(r.Comp==null||r.Comp.WasCollected||!tracked.ContainsKey(r.T.Pointer))return;
+        long root=r.T.Root;
+        if(led.IsGone(root,r.Vuid)||led.IsBroken(root,r.Vuid,r.Side)||(r.Side!=PlateSide.Whole&&State.IsSideBroken(root,r.Vuid,r.Side)))return;
+        var plate=r.Comp.TryCast<PlateStructure>();if(plate==null)return;
+        Plans.TryGetValue((root,r.Vuid),out var plan);
+        if(plan==null&&IsDestructible(r.T,r.Comp))plan=PlanFor(r.T,r.Comp,r.Vuid);
+        var set=EnsureDents(r.T,r.Comp,r.Vuid,plan);
+        var tg=set?.Targets.FirstOrDefault(x=>!x.IsLow&&x.Filter!=null)??set?.Targets.FirstOrDefault(x=>x.Filter!=null);
+        if(set==null||tg==null||tg.Filter==null)return;
+        if(tg.Work==null||tg.Mesh==null)MaterializeTarget(tg,tg.Base,plan,set.Cells,root,r.Vuid,plate);
+        if(tg.Mesh==null)return;
+
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        var sm=tg.Mesh;
+        var tf=tg.Filter.transform;float sc=tg.Scale;
+        var dirW=r.Dir.sqrMagnitude>1e-8f?r.Dir.normalized:Vector3.down;
+        var dirL=tf.InverseTransformDirection(dirW).normalized;
+        var shotDirL=VM.Norm(new V3(dirL.x,dirL.y,dirL.z),new V3(0,0,1));
+
+        PlateSide effSide=r.Side;
+        bool brokenF=tg.AppliedBroken.Count>0&&sm.FlatTriCell!=null;
+        Func<int,bool>? okBroken=brokenF?(ti=>!(ti<sm.FlatTriCell!.Length&&tg.AppliedBroken.Contains(sm.FlatTriCell[ti]))):null;
+        bool sideF=effSide!=PlateSide.Whole&&sm.FlatTriSide!=null;byte sbyte_=(byte)effSide;
+        Func<int,bool>? ok=sideF?(ti=>
+        {
+            if(!(ti<sm.FlatTriSide!.Length&&sm.FlatTriSide[ti]==sbyte_))return false;
+            if(brokenF&&ti<sm.FlatTriCell!.Length&&tg.AppliedBroken.Contains(sm.FlatTriCell[ti]))return false;
+            return true;
+        }):okBroken;
+
+        var posL=tf.InverseTransformPoint(r.Pos);
+        var posV=new V3(posL.x,posL.y,posL.z);
+        V3 center,normal;
+        Vector3 rayOrigW;
+        double rayMaxM;
+        if(r.IsExit)
+        {
+            rayOrigW=r.Pos+dirW*0.25f;
+            rayMaxM=1.25;
+        }
+        else if(r.HasSpawn&&Vector3.Dot(r.Pos-r.SpawnPos,dirW)>0.02f)
+        {
+            float span=(r.Pos-r.SpawnPos).magnitude;
+            rayOrigW=r.SpawnPos-dirW*0.25f;
+            rayMaxM=Math.Clamp(span+1.5,1.5,6.0);
+        }
+        else
+        {
+            rayOrigW=r.Pos-dirW*1.25f;
+            rayMaxM=2.5;
+        }
+        var rayOrigL=tf.InverseTransformPoint(rayOrigW);
+        var rayOrigV=new V3(rayOrigL.x,rayOrigL.y,rayOrigL.z);
+        var rayDir=r.IsExit?VM.Mul(shotDirL,-1.0):shotDirL;
+
+        if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,rayOrigV,rayDir,rayMaxM/sc,ok,out double dist,out normal,out _))
+        {
+            center=VM.Add(rayOrigV,VM.Mul(rayDir,dist));
+        }
+        else if(sideF&&tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,rayOrigV,rayDir,rayMaxM/sc,okBroken,out double dist2,out normal,out _))
+        {
+            effSide=PlateSide.Whole;ok=okBroken;
+            center=VM.Add(rayOrigV,VM.Mul(rayDir,dist2));
+        }
+        else if(tg.Accel.Closest(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,posV,okBroken,out center,out normal))
+        {
+            if(VM.Len(VM.Sub(center,posV))*sc>0.55)return;
+            effSide=PlateSide.Whole;ok=okBroken;
+        }
+        else return;
+
+        bool isSolid=IsSolidBlockPlate(root,plate,r.Vuid);
+        double fallbackTh=QuickThicknessMm(root,r.Comp,r.Vuid);
+        int punched1=PunchOneKineticWall(r.T,r.Comp,r.Vuid,plate,set,tg,effSide,center,normal,shotDirL,r.CalibreMm,r.EnergyMJ,fallbackTh,isSolid,r.IsExit,out double rHole1,out double wallMm1);
+
+        int punched2=0;
+        if(r.AlsoPunchFarExit&&!r.IsExit&&!isSolid)
+        {
+            // Full through-and-through shot on a hollow hull/turret: locate the far exit wall along shotDirL and punch an exit hole too.
+            var farStart=VM.Add(center,VM.Mul(shotDirL,Math.Max(0.35,wallMm1/1000.0+0.15)/sc));
+            if(tg.Accel.RayFarthest(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,farStart,shotDirL,8.0/sc,ok,out double fdist,out int farTri))
+            {
+                if(fdist*sc>=0.15)
+                {
+                    var farCenter=VM.Add(farStart,VM.Mul(shotDirL,fdist));
+                    var farNorm=TriNormalOf(sm,farTri,shotDirL);
+                    punched2=PunchOneKineticWall(r.T,r.Comp,r.Vuid,plate,set,tg,effSide,farCenter,farNorm,shotDirL,r.CalibreMm,r.EnergyMJ,fallbackTh,false,true,out _,out _);
+                }
+            }
+        }
+
+        if(punched1>0||punched2>0)
+        {
+            MeshOps.Upload(tg,true);
+            tg.Accel.Invalidate();
+            SyncShadowProxy(set);
+            sw.Stop();
+            DLine($"[KHOLE] vuid={r.Vuid} side={SideName(effSide)} {(r.IsExit?"exit":"entry")} cal={r.CalibreMm}mm E={r.EnergyMJ:0.00}MJ R={rHole1:0.000}m wall={wallMm1:0.0}mm{(isSolid?" [Solid]":"")} punched={punched1}{(punched2>0?"+exit:"+punched2:"")} ms={sw.Elapsed.TotalMilliseconds:0.0}");
+        }
+    }
+    private int PunchOneKineticWall(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,DentSet set,DentTarget tg,PlateSide side,V3 center,V3 faceNormal,V3 shotDirL,int calibreMm,double energyMJ,double fallbackThMm,bool isSolid,bool isExit,out double rHoleM,out double wallThMm)
+    {
+        var p=Plugin.Instance;
+        var sm=tg.Mesh!;
+        var tf=tg.Filter.transform;float sc=tg.Scale;
+        var punchAxis=isExit?VM.Mul(shotDirL,-1.0):shotDirL;
+        Func<int,bool>? ok=null;
+        bool sideF=side!=PlateSide.Whole&&sm.FlatTriSide!=null;byte sbyte_=(byte)side;
+        bool brokenF=tg.AppliedBroken.Count>0&&sm.FlatTriCell!=null;
+        if(sideF||brokenF)ok=ti=>
+        {
+            if(sideF&&!(ti<sm.FlatTriSide!.Length&&sm.FlatTriSide[ti]==sbyte_))return false;
+            if(brokenF&&ti<sm.FlatTriCell!.Length&&tg.AppliedBroken.Contains(sm.FlatTriCell[ti]))return false;
+            return true;
+        };
+
+        // Measure actual slanted wall depth and inner-face normal along the shot channel.
+        double channelDepthM;
+        double tunnelSpanM=0.0;
+        V3 outerNormal=DentMath.Orient(faceNormal,punchAxis);
+        V3 innerNormal=outerNormal;
+        wallThMm=fallbackThMm;
+        if(isSolid)
+        {
+            if(tg.Accel.RayFarthest(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,VM.Add(center,VM.Mul(punchAxis,0.004/sc)),punchAxis,2.2/sc,ok,out double fdist,out int ftri))
+            {
+                double lm=fdist*sc+0.004;
+                wallThMm=Math.Clamp(lm*1000.0,10.0,1600.0);
+                tunnelSpanM=Math.Clamp(lm,0.004,1.60);
+                channelDepthM=Math.Clamp(lm+0.06,0.08,1.80);
+                innerNormal=DentMath.Orient(TriNormalOf(sm,ftri,outerNormal),punchAxis);
+            }
+            else
+            {
+                tunnelSpanM=Math.Clamp(fallbackThMm/1000.0,0.01,0.50);
+                channelDepthM=Math.Clamp(tunnelSpanM+0.08,0.12,0.65);
+            }
+        }
+        else
+        {
+            if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,VM.Add(center,VM.Mul(punchAxis,0.003/sc)),punchAxis,0.75/sc,ok,out double bdist,out var bn,out _))
+            {
+                double lm=bdist*sc+0.003;
+                if(lm>=0.002&&lm<=0.65)
+                {
+                    wallThMm=lm*1000.0;
+                    tunnelSpanM=lm;
+                    channelDepthM=lm+0.045;
+                    innerNormal=DentMath.Orient(bn,punchAxis);
+                }
+                else
+                {
+                    tunnelSpanM=Math.Clamp(fallbackThMm/1000.0,0.003,0.25);
+                    channelDepthM=Math.Clamp(tunnelSpanM*1.8+0.05,0.07,0.32);
+                }
+            }
+            else
+            {
+                tunnelSpanM=Math.Clamp(fallbackThMm/1000.0,0.003,0.25);
+                channelDepthM=Math.Clamp(tunnelSpanM*1.8+0.05,0.07,0.32);
+            }
+        }
+
+        rHoleM=PenetrationHoleMath.ComputeHoleRadiusM(calibreMm,energyMJ,wallThMm,isExit,p.PenetrationHoleScale.Value);
+        double rHoleLocal=rHoleM/sc;
+        double cosOut=Math.Abs(VM.Dot(punchAxis,outerNormal));
+        double cosIn=Math.Abs(VM.Dot(punchAxis,innerNormal));
+        double backLocal=PenetrationHoleMath.ObliqueChannelSlackM(rHoleM,cosOut)/sc;
+        double frontExtraM=PenetrationHoleMath.ObliqueChannelSlackM(rHoleM,cosIn);
+        double frontLocal=Math.Clamp(tunnelSpanM+frontExtraM,channelDepthM,2.0)/sc;
+        double coreEdgeLocal=PenetrationHoleMath.ComputeSubdivCoreEdgeM(rHoleLocal,p.SubdivCoreEdgeM.Value/sc);
+        double outerEdgeLocal=Math.Max(coreEdgeLocal*2.0,Math.Min(p.SubdivTargetEdgeM.Value/sc,rHoleLocal*1.6));
+
+        int holeId=HoleMath.HoleIdBase+(++holeSeq);
+        uint seed=unchecked((uint)vuid*7919u+(uint)holeSeq*2654435761u);
+
+        var kind=PenetrationHoleMath.ClassifyHole(calibreMm,energyMJ,isExit);
+        double raggedAmp=PenetrationHoleMath.ObliqueRaggedAmp(PenetrationHoleMath.ComputeRaggedAmp(kind),cosOut);
+        double outCrownScale=PenetrationHoleMath.ObliqueCrownScale(cosOut);
+        var outerCrownWorld=PenetrationHoleMath.ComputeSplashCrown(kind,energyMJ,rHoleM,wallThMm,seed).Scaled(outCrownScale);
+        var outerCrownLocal=outerCrownWorld.Scaled(1.0/sc);
+        SplashCrownSpec innerCrownLocal=default;
+        if(tunnelSpanM>=0.020&&!isExit)
+        {
+            double inCrownScale=PenetrationHoleMath.ObliqueCrownScale(cosIn);
+            var innerCrownWorld=PenetrationHoleMath.ComputeSplashCrown(PenetrationHoleKind.ExitBlowout,energyMJ*0.75,rHoleM,wallThMm,seed^0xA5A55A5Au).Scaled(inCrownScale);
+            innerCrownLocal=innerCrownWorld.Scaled(1.0/sc);
+        }
+        double depthRoughness=Math.Min(0.045,Math.Max(0.02,raggedAmp*0.45));
+        double curlDepthLocal=0.0;
+        double curlWidthLocal=0.0;
+        var blastLocal=VM.Sub(center,VM.Mul(shotDirL,0.22/sc));
+        var innerCenter=VM.Add(center,VM.Mul(punchAxis,tunnelSpanM/sc));
+        double craterDepthMm=0,craterRadiusM=0,craterLip=0;
+        bool hasEntryCrater=!isExit&&p.DentEnabled.Value&&PenetrationHoleMath.ComputeEntryCraterDent(kind,calibreMm,energyMJ,wallThMm,rHoleM,p.KineticDepthMm.Value,p.HullTurretDentScale.Value,out craterDepthMm,out craterRadiusM,out craterLip);
+
+        Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
+        if(p.SubdivEnabled.Value)
+        {
+            double rSub=Math.Min(rHoleLocal*Math.Max(2.15,outerCrownLocal.OuterRadiusMult+0.15),rHoleLocal+0.24/sc);
+            if(hasEntryCrater)rSub=Math.Max(rSub,Math.Min((craterRadiusM*1.12)/sc,rHoleLocal+0.55/sc));
+            int passes=sm.Basis.Count<1200?10:9;
+            ComputeObliqueStretch(punchAxis,outerNormal,rHoleLocal,out var outStretchDir,out double outStretchLen);
+            int added=0;
+            if(tunnelSpanM>=0.06)
+            {
+                double skinReach=Math.Max(0.045,rHoleM*1.1)/sc;
+                added+=LocalSubdiv.RefineGraded(sm,center,rSub,outerNormal,skinReach,outerEdgeLocal,coreEdgeLocal,passes,p.SubdivMaxVertices.Value,side,isBrk,outStretchDir,outStretchLen);
+                ComputeObliqueStretch(punchAxis,innerNormal,rHoleLocal,out var inStretchDir,out double inStretchLen);
+                added+=LocalSubdiv.RefineGraded(sm,innerCenter,rSub,innerNormal,skinReach,outerEdgeLocal,coreEdgeLocal,passes,p.SubdivMaxVertices.Value,side,isBrk,inStretchDir,inStretchLen);
+            }
+            else
+            {
+                double thinReach=(tunnelSpanM+0.045)/sc;
+                added+=LocalSubdiv.RefineGraded(sm,center,rSub,outerNormal,thinReach,outerEdgeLocal,coreEdgeLocal,passes,p.SubdivMaxVertices.Value,side,isBrk,outStretchDir,outStretchLen);
+            }
+            if(added>0)tg.Accel.Invalidate();
+        }
+
+        int punched=HolePunch.PunchChannel(sm,center,punchAxis,rHoleLocal,backLocal,frontLocal,raggedAmp,side,holeId,tg.AppliedBroken,seed,out _,out _);
+        if(punched==0)
+        {
+            punched=HolePunch.PunchChannel(sm,center,punchAxis,rHoleLocal*1.32,backLocal,frontLocal,0.0,side,holeId,tg.AppliedBroken,seed,out _,out _);
+            if(punched==0&&side!=PlateSide.Whole)
+            {
+                side=PlateSide.Whole;
+                punched=HolePunch.PunchChannel(sm,center,punchAxis,rHoleLocal*1.32,backLocal,frontLocal,0.0,PlateSide.Whole,holeId,tg.AppliedBroken,seed,out _,out _);
+            }
+            if(punched==0)return 0;
+        }
+
+        bool hasTunnel=tunnelSpanM>=0.002;
+        var tunSpec=new ChannelTunnelSpec(center,innerCenter,punchAxis,outerNormal,innerNormal,rHoleLocal,raggedAmp,seed,outerCrownLocal,innerCrownLocal,depthRoughness);
+        bool darkBoreOk=hasTunnel&&SpawnDarkBoreTunnel(t.Root,tf,tunSpec);
+        var hev=new HoleEvent
+        {
+            Center=center,Normal=outerNormal,BlastLocal=blastLocal,ShotDir=punchAxis,
+            InnerCenter=innerCenter,InnerNormal=innerNormal,
+            RadiusM=rHoleLocal,CurlDepthM=curlDepthLocal,CurlWidthM=curlWidthLocal,
+            MaxAlongBackM=backLocal,MaxAlongFrontM=frontLocal,RaggedAmp=raggedAmp,CoreEdgeM=coreEdgeLocal,
+            DepthRoughness=depthRoughness,OuterCrown=outerCrownLocal,InnerCrown=innerCrownLocal,
+            Side=side,HoleId=holeId,Seed=seed,IsChannel=true,HasTunnel=hasTunnel&&!darkBoreOk
+        };
+        tg.AppliedBroken.Add(holeId);
+        tg.ChannelHoleIds.Add(holeId);
+        if(hasTunnel&&!darkBoreOk)
+            tg.ChannelTunnels.Add(tunSpec);
+        tg.Holes.Add(hev);
+        tg.AppliedHoles=tg.Holes.Count;
+        if(sm.FlatTriCell!=null)
+            sm.Alive=new List<bool>(CellMask.AliveVertices(sm.FlatBasis.Length,sm.FlatTris,sm.FlatTriCell,c=>tg.AppliedBroken.Contains(c)));
+
+        var movedVerts=new List<int>(96);
+        double maxSnapM=Math.Max(rHoleLocal*0.85/Math.Max(0.22,cosOut),coreEdgeLocal*2.0);
+        HolePunch.SnapBoundaryToCircle(sm,center,punchAxis,rHoleLocal,raggedAmp,holeId,tg.AppliedBroken,seed,maxSnapM,movedVerts);
+        double skinBand=tunnelSpanM>=0.008?Math.Min(0.045/sc,(tunnelSpanM/sc)*0.45):0.012/sc;
+        var entryOutN=VM.Mul(outerNormal,-1.0);
+        HolePunch.ApplySplashCrown(sm,center,punchAxis,entryOutN,rHoleLocal,raggedAmp,outerCrownLocal,skinBand,side,tg.AppliedBroken,movedVerts);
+        if(innerCrownLocal.HasCrown)
+            HolePunch.ApplySplashCrown(sm,innerCenter,punchAxis,innerNormal,rHoleLocal,raggedAmp,innerCrownLocal,skinBand,side,tg.AppliedBroken,movedVerts);
+        V3 glowEntryCenter=center;
+        if(hasEntryCrater)
+        {
+            var craterEv=new DentEvent(center,outerNormal,(craterDepthMm/1000.0)/sc,craterRadiusM/sc,side,DentStyle.Kinetic,punchAxis,Math.Min(wallThMm/1000.0,1.0)/sc,craterLip,0.0,seed^0x6D2B79F5u);
+            int craterMoved=DentField.ApplyRich(craterEv,sm,movedVerts);
+            double rimShift=Math.Max(0.0,DentMath.CraterProfile(rHoleM/craterRadiusM,craterLip));
+            if(craterMoved>0&&rimShift>0)glowEntryCenter=VM.Add(center,VM.Mul(outerNormal,((craterDepthMm/1000.0)/sc)*rimShift));
+        }
+        if(movedVerts.Count>0)
+            SmartNormals.Compute(sm,movedVerts,p.SmoothAngleDeg.Value,c=>tg.AppliedBroken.Contains(c));
+
+        SpawnPenetrationGlowRing(t.Root,tf,sc,glowEntryCenter,punchAxis,entryOutN,rHoleLocal,raggedAmp,outerCrownLocal,kind,energyMJ);
+        if(innerCrownLocal.HasCrown&&tunnelSpanM>=0.05)
+            SpawnPenetrationGlowRing(t.Root,tf,sc,innerCenter,punchAxis,innerNormal,rHoleLocal,raggedAmp,innerCrownLocal,PenetrationHoleKind.ExitBlowout,energyMJ*0.65);
+
+        foreach(var ltg in set.Targets)
+        {
+            if(ltg==tg)continue;
+            ltg.AppliedBroken.Add(holeId);
+            ltg.ChannelHoleIds.Add(holeId);
+            ltg.Holes.Add(hev);
+            ltg.LowDirty=true;
+        }
+
+        if(p.HideDecalsOnHoles.Value)
+        {
+            var hitW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
+            double hideR=Math.Max(rHoleM*2.2,0.14);
+            var vehGo=t.V.gameObject;
+            HideImpactMarksNear(vehGo,hitW,hideR);
+            QueueHoleDecalSweep(vehGo,hitW,hideR);
+            if(tunnelSpanM>0.08)
+            {
+                var exitW=tf.TransformPoint(new Vector3(innerCenter.X,innerCenter.Y,innerCenter.Z));
+                HideImpactMarksNear(vehGo,exitW,hideR);
+                QueueHoleDecalSweep(vehGo,exitW,hideR);
+            }
+        }
+        return punched;
+    }
+
     private void EnqueueDent(DentReq req)
     {
         for(int i=0;i<dentQueue.Count;i++)
@@ -104,7 +454,7 @@ public sealed partial class Runtime
     {
         var p=Plugin.Instance;if(!p.DentEnabled.Value)return;
         double th=QuickThicknessMm(t.Root,comp,vuid);
-        double vScale=isNonDestructible?p.HullTurretDentScale.Value:1.0;
+        double vScale=(isNonDestructible||th>=25.0)?p.HullTurretDentScale.Value:1.0;
         double depth=DentMath.KineticDepthMm(p.KineticDepthMm.Value,energyMJ,th,style,vScale);
         if(depth<0.5)return;
         double r=DentMath.KineticRadiusM(p.KineticRadiusM.Value,h.CalibreMm,energyMJ,style);
@@ -186,12 +536,91 @@ public sealed partial class Runtime
         else{stretchDir=default;stretchHalfLen=0;}
     }
 
+    private static void ComputeObliqueStretch(V3 shotDir,V3 faceNormal,double rHoleLocal,out V3 stretchDir,out double stretchHalfLen)
+    {
+        var n=VM.Norm(faceNormal,shotDir);
+        double cosA=Math.Clamp(Math.Abs(VM.Dot(shotDir,n)),0.14,1.0);
+        var tPlane=VM.Sub(shotDir,VM.Mul(n,VM.Dot(shotDir,n)));
+        double sinA=VM.Len(tPlane);
+        if(sinA>0.25)
+        {
+            stretchDir=VM.Mul(tPlane,1.0/sinA);
+            stretchHalfLen=Math.Min(rHoleLocal*(sinA/cosA)*1.15,rHoleLocal*5.5);
+        }
+        else
+        {
+            stretchDir=default;
+            stretchHalfLen=0;
+        }
+    }
+
     private static void ApplyHoleEvent(DentTarget tg,HoleEvent h,bool doSubdiv,ref bool topoChanged,List<int>? movedVerts,out int remTris,out int totTris)
     {
         remTris=0;totTris=0;
         var p=Plugin.Instance;
         var sm=tg.Mesh!;
         Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
+        if(h.IsChannel)
+        {
+            double core=h.CoreEdgeM>0?h.CoreEdgeM:PenetrationHoleMath.ComputeSubdivCoreEdgeM(h.RadiusM,p.SubdivCoreEdgeM.Value/tg.Scale);
+            double spanLocal=VM.Len(VM.Sub(h.InnerCenter,h.Center));
+            double spanM=spanLocal*tg.Scale;
+            double cosOut=Math.Abs(VM.Dot(h.ShotDir,VM.Norm(h.Normal,h.ShotDir)));
+            if(doSubdiv&&p.SubdivEnabled.Value)
+            {
+                double crownOuter=h.OuterCrown.HasCrown?h.OuterCrown.OuterRadiusMult+0.15:1.90;
+                double rSub=Math.Min(h.RadiusM*Math.Max(2.15,crownOuter),h.RadiusM+0.24/tg.Scale);
+                double outer=Math.Max(core*2.0,Math.Min(p.SubdivTargetEdgeM.Value/tg.Scale,h.RadiusM*1.6));
+                int passes=tg.IsLow?6:(sm.Basis.Count<1200?10:9);
+                ComputeObliqueStretch(h.ShotDir,h.Normal,h.RadiusM,out var outStretchDir,out double outStretchLen);
+                int added=0;
+                if(spanM>=0.06)
+                {
+                    double skinReach=Math.Max(0.045/tg.Scale,h.RadiusM*1.1);
+                    added+=LocalSubdiv.RefineGraded(sm,h.Center,rSub,h.Normal,skinReach,outer,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk,outStretchDir,outStretchLen);
+                    ComputeObliqueStretch(h.ShotDir,h.InnerNormal,h.RadiusM,out var inStretchDir,out double inStretchLen);
+                    added+=LocalSubdiv.RefineGraded(sm,h.InnerCenter,rSub,h.InnerNormal,skinReach,outer,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk,inStretchDir,inStretchLen);
+                }
+                else
+                {
+                    double thinReach=spanLocal+0.045/tg.Scale;
+                    added+=LocalSubdiv.RefineGraded(sm,h.Center,rSub,h.Normal,thinReach,outer,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk,outStretchDir,outStretchLen);
+                }
+                if(added>0){topoChanged=true;tg.Accel.Invalidate();}
+            }
+            int hp=HolePunch.PunchChannel(sm,h.Center,h.ShotDir,h.RadiusM,h.MaxAlongBackM,h.MaxAlongFrontM,h.RaggedAmp,h.Side,h.HoleId,tg.AppliedBroken,h.Seed,out remTris,out totTris);
+            if(hp>0)topoChanged=true;
+            tg.AppliedBroken.Add(h.HoleId);
+            tg.ChannelHoleIds.Add(h.HoleId);
+            if(h.HasTunnel)
+            {
+                double dr=h.DepthRoughness>0?h.DepthRoughness:Math.Min(0.045,Math.Max(0.02,h.RaggedAmp*0.45));
+                tg.ChannelTunnels.Add(new ChannelTunnelSpec(h.Center,h.InnerCenter,h.ShotDir,h.Normal,h.InnerNormal,h.RadiusM,h.RaggedAmp,h.Seed,h.OuterCrown,h.InnerCrown,dr));
+            }
+            if(sm.FlatTriCell!=null)
+                sm.Alive=new List<bool>(CellMask.AliveVertices(sm.FlatBasis.Length,sm.FlatTris,sm.FlatTriCell,c=>tg.AppliedBroken.Contains(c)));
+            double maxSnapM=Math.Max(h.RadiusM*0.85/Math.Max(0.22,cosOut),core*2.0);
+            int snapped=HolePunch.SnapBoundaryToCircle(sm,h.Center,h.ShotDir,h.RadiusM,h.RaggedAmp,h.HoleId,tg.AppliedBroken,h.Seed,maxSnapM,movedVerts);
+            if(snapped>0)topoChanged=true;
+            double skinBand=spanM>=0.008?Math.Min(0.045/tg.Scale,spanLocal*0.45):0.012/tg.Scale;
+            if(h.OuterCrown.HasCrown)
+            {
+                int crowned=HolePunch.ApplySplashCrown(sm,h.Center,h.ShotDir,VM.Mul(h.Normal,-1.0),h.RadiusM,h.RaggedAmp,h.OuterCrown,skinBand,h.Side,tg.AppliedBroken,movedVerts);
+                if(crowned>0)topoChanged=true;
+            }
+            if(h.InnerCrown.HasCrown)
+            {
+                int crownedIn=HolePunch.ApplySplashCrown(sm,h.InnerCenter,h.ShotDir,h.InnerNormal,h.RadiusM,h.RaggedAmp,h.InnerCrown,skinBand,h.Side,tg.AppliedBroken,movedVerts);
+                if(crownedIn>0)topoChanged=true;
+            }
+            if(h.CurlDepthM>0&&h.CurlWidthM>0)
+            {
+                var curlSet=new HashSet<int>{h.HoleId};
+                int curled=TearCurl.Apply(sm,curlSet,c=>tg.AppliedBroken.Contains(c),h.BlastLocal,h.CurlDepthM,h.CurlWidthM,tg.ThicknessMm/1000.0,sm.MaxDepthM,h.Seed,movedVerts);
+                if(curled>0)topoChanged=true;
+            }
+            return;
+        }
         if(doSubdiv&&p.SubdivEnabled.Value)
         {
             double rMax=h.RadiusM+h.CurlWidthM*0.75;
@@ -200,10 +629,11 @@ public sealed partial class Runtime
             int added=LocalSubdiv.RefineGraded(sm,h.Center,rMax,h.Normal,DentMath.NormalReach(rMax),p.SubdivTargetEdgeM.Value/tg.Scale,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk);
             if(added>0){topoChanged=true;tg.Accel.Invalidate();}
         }
-        int hp=HolePunch.Punch(sm,h.Center,h.Normal,h.RadiusM,h.Side,h.HoleId,tg.AppliedBroken,h.Seed,out remTris,out totTris);
-        if(hp>0)topoChanged=true;
+        int hp2=HolePunch.Punch(sm,h.Center,h.Normal,h.RadiusM,h.Side,h.HoleId,tg.AppliedBroken,h.Seed,out remTris,out totTris);
+        if(hp2>0)topoChanged=true;
         tg.AppliedBroken.Add(h.HoleId);
-        sm.Alive=new List<bool>(CellMask.AliveVertices(sm.FlatBasis.Length,sm.FlatTris,sm.FlatTriCell!,c=>tg.AppliedBroken.Contains(c)));
+        if(sm.FlatTriCell!=null)
+            sm.Alive=new List<bool>(CellMask.AliveVertices(sm.FlatBasis.Length,sm.FlatTris,sm.FlatTriCell,c=>tg.AppliedBroken.Contains(c)));
         if(h.CurlDepthM>0&&h.CurlWidthM>0)
         {
             var curlSet=new HashSet<int>{h.HoleId};
@@ -224,8 +654,9 @@ public sealed partial class Runtime
         tg.Work=MeshOps.Clone(baseMesh,"PD_dent_"+tg.Name);
         tg.LowDirty=false;
         tg.HasRimCaps=false;
+        tg.ChannelTunnels.Clear();
 
-        bool haveApplied=tg.AppliedBroken.Count>0&&tg.Mesh.SubTriCell!=null;
+        bool haveApplied=tg.AppliedBroken.Count>0&&tg.Mesh.SubTriCell!=null&&tg.Mesh.FlatTriCell!=null;
         if(haveApplied)
             tg.Mesh.Alive=new List<bool>(CellMask.AliveVertices(tg.Mesh.FlatBasis.Length,tg.Mesh.FlatTris,tg.Mesh.FlatTriCell!,c=>tg.AppliedBroken.Contains(c)));
 
@@ -618,7 +1049,7 @@ public sealed partial class Runtime
                 tg.AppliedHoles=tg.Holes.Count;
                 if(moved.Count>0)
                     SmartNormals.Compute(tg.Mesh!,moved,p.SmoothAngleDeg.Value,tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null);
-                if(tg.AppliedBroken.Count>0&&tg.Mesh!=null&&tg.Mesh.SubTriCell!=null)
+                if(tg.AppliedBroken.Count>0&&tg.Mesh!=null&&tg.Mesh.SubTriCell!=null&&tg.Mesh.FlatTriCell!=null)
                     tg.Mesh.Alive=new List<bool>(CellMask.AliveVertices(tg.Mesh.FlatBasis.Length,tg.Mesh.FlatTris,tg.Mesh.FlatTriCell!,c=>tg.AppliedBroken.Contains(c)));
                 MeshOps.Upload(tg,true);
             }

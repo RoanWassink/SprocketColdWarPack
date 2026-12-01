@@ -18,8 +18,13 @@ public sealed class Plugin : BasePlugin
     {
         ModLog = Log;
         RegisterPackMetadata();
-        Enabled = Config.Bind("General", "Enabled", true,
-            "Enable the native final-era date boundary repair. Era access, technology, part dates and prices remain native data and calculations.").Value;
+        var enabledEntry = Config.Bind("General", "Enabled", true,
+            "Enable the native final-era date boundary repair. Era access, technology, part dates and prices remain native data and calculations.");
+        var detailedEntry = Config.Bind("Diagnostics", "DetailedLogging", false,
+            "Verbose trace lines for testing. Warnings and errors are always logged.");
+        Enabled = enabledEntry.Value;
+        enabledEntry.SettingChanged += (_, _) => Enabled = enabledEntry.Value;
+        ModSettingsBridge.Register(enabledEntry, detailedEntry);
         if (!Enabled) { Log.LogInfo("Final-era boundary repair disabled; native data and addon modules remain independent."); return; }
         core = new Harmony("sprocket.coldwarexpansionpack");
         try { core.PatchAll(typeof(NativeEraBoundary)); }

@@ -215,13 +215,13 @@ public sealed partial class Runtime
             Plugin.Info($"[ERA] {t.Name}: {t.EraParts.Count} ERA part(s) tracked for blast stripping");
     }
 
-    private void HandleEraBlastStrip(BlastEvent e,double cal)
+    private void HandleEraBlastStrip(BlastEvent e,double cal,double destructionScale=1.0)
     {
         var p=Plugin.Instance;
         if(!p.StripEraOnBlast.Value||!p.BreakEnabled.Value)return;
         string kind=(e.Kind??"").Trim().ToLowerInvariant();
         if(kind is "heat" or "era" or "aphe")return;
-        double rEra=BlastBreachMath.EraStripRadiusM(cal,p.EraStripRadiusPer100mm.Value);
+        double rEra=BlastBreachMath.EraStripRadiusM(cal,p.EraStripRadiusPer100mm.Value,destructionScale);
         if(rEra<=0)return;
         double vehicleCutoffSq=(rEra+45.0)*(rEra+45.0);
         int totalStrippedBlocks=0;
@@ -280,6 +280,7 @@ public sealed partial class Runtime
             {
                 var lp=t.LooseParts[i];
                 if(lp.Broken||State.IsHidden(t.Root,lp.Vuid))continue;
+                if(p.ModuleDestructionEnabled.Value&&t.ModuleByVuid.ContainsKey(lp.Vuid))continue;
                 if(!lp.TryWorldCenter(out var cW))continue;
                 float dist=(cW-e.Pos).magnitude;
                 double effDist=Math.Max(0.0,dist-lp.HalfSizeM);
@@ -318,6 +319,7 @@ public sealed partial class Runtime
         {
             var ph=path[i];
             if(!t.LooseByVuid.TryGetValue(ph.Vuid,out var lp)||lp.Broken||State.IsHidden(t.Root,lp.Vuid))continue;
+            if(p.ModuleDestructionEnabled.Value&&t.ModuleByVuid.ContainsKey(lp.Vuid))continue;
             if(!hitVuids.Add(lp.Vuid))continue;
             double dmg=LoosePartMath.KineticDamage(DamageFormula.KineticMJ(ph.Mass,ph.Speed),ph.CalibreMm);
             lp.Damage+=dmg;
@@ -346,6 +348,7 @@ public sealed partial class Runtime
                 {
                     var lp=t.LooseParts[i];
                     if(lp.Broken||hitVuids.Contains(lp.Vuid)||State.IsHidden(t.Root,lp.Vuid))continue;
+                    if(p.ModuleDestructionEnabled.Value&&t.ModuleByVuid.ContainsKey(lp.Vuid))continue;
                     if(!lp.TryWorldCenter(out var cW))continue;
                     double rSum=lp.RadiusM+projR;
                     if(LoosePartMath.SegmentDistSq(new V3(cW.x,cW.y,cW.z),s0,s1)>rSum*rSum)continue;

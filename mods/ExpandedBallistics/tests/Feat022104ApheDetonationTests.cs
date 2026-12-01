@@ -22,6 +22,78 @@ internal static class Feat022104ApheDetonationTests
         Check(ApheRules.IsFuseArmed(80.0, def), "1 80 mm main armour arms APHE fuse");
         Check(!ApheRules.IsFuseArmed(double.NaN, def), "1 NaN RHA never arms fuse");
 
+        // 1b. 0.22.117–0.22.118: Ricochet / stop / multi-hop gouge rejection
+        const ushort flagOrig = 0x01;
+        const ushort flagSpall = 0x100;
+        const ushort flagPenetratedParent = flagOrig | ApheRules.FlagPenetrated; // 0x41
+        const ushort flagPenetratedSolidChild = flagOrig | ApheRules.FlagPenetrationPrecomputed | flagSpall; // 0x181
+        const ushort flagDeflectedParent = flagOrig | ApheRules.FlagDeflected; // 0x11
+        const ushort flagGougeDeflectParent = ApheRules.FlagDeflected | ApheRules.FlagEmbedded; // 0x30
+        const ushort flagRicochetSolidChild = flagOrig | flagSpall; // 0x101 (no PenetrationPrecomputed!)
+        const ushort flagRicochetGougePen = flagOrig | ApheRules.FlagPenetrated | flagSpall; // 0x141 (gouge re-ran pen!)
+        const ushort flagEmbeddedParent = flagOrig | ApheRules.FlagEmbedded; // 0x21
+        const ushort flagKilledParent = flagOrig | ApheRules.FlagKilled; // 0x09
+
+        Check(ApheRules.ShouldCommitBlockRha(flagPenetratedParent),
+            "1b Penetrated fragment commits solid block RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagPenetratedParent, hasDeflectedSolidAncestor: true),
+            "1b Penetrated fragment descending from a Deflected solid ancestor discards gouge RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagDeflectedParent),
+            "1b Deflected ricochet fragment discards bounced plate RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagGougeDeflectParent),
+            "1b GougeDeflect fragment discards bounced plate RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagEmbeddedParent),
+            "1b Embedded non-penetrating fragment discards plate RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagKilledParent),
+            "1b Killed fragment discards plate RHA thickness");
+        Check(!ApheRules.ShouldCommitBlockRha(flagOrig | ApheRules.FlagPenetrated | ApheRules.FlagDeflected),
+            "1b Penetrated+Deflected hybrid never commits RHA thickness");
+
+        Check(ApheRules.CanArmFuseOnSolidExit(0, flagPenetratedSolidChild, hasDeflectedSolidAncestor: false, exitedToAir: true, 142.8, def),
+            "1b real penetration solid child (0x181) with clean ancestor chain arms APHE fuse");
+        Check(!ApheRules.CanArmFuseOnSolidExit(0, flagRicochetSolidChild, hasDeflectedSolidAncestor: true, exitedToAir: true, 142.8, def),
+            "1b ricochet gouge-exit solid child (0x101) under GougeDeflect NEVER arms APHE fuse");
+        Check(!ApheRules.CanArmFuseOnSolidExit(0, flagPenetratedSolidChild, hasDeflectedSolidAncestor: true, exitedToAir: true, 83.1, def),
+            "1b multi-hop ricochet gouge child (0x181) with Deflected grandparent NEVER arms APHE fuse");
+        Check(!ApheRules.CanArmFuseOnSolidExit(0, flagPenetratedSolidChild, hasDeflectedSolidAncestor: false, exitedToAir: true, 10.0, def),
+            "1b thin 10 mm penetration below 15 mm sensitivity does not arm fuse");
+        Check(!ApheRules.CanArmFuseOnSolidExit(-1, flagPenetratedSolidChild, hasDeflectedSolidAncestor: false, exitedToAir: true, 80.0, def),
+            "1b Air fragment (preMaterial=-1) does not arm fuse on exit");
+        Check(!ApheRules.CanArmFuseOnSolidExit(0, flagPenetratedSolidChild, hasDeflectedSolidAncestor: false, exitedToAir: false, 80.0, def),
+            "1b solid fragment that did not exit to Air does not arm fuse");
+
+        // Exact 0.22.118 multi-hop ricochet gouge + shot-trap chain test:
+        // #0 Air(Deflected 0x11) -> #1 Solid GougeDeflect(0x30) -> #2 Solid gouge(0x141, 83.1 mm) -> #3 Solid exit(0x181) -> #4 Air(0xC1, hits turret ring 25 mm) -> #5 Solid(0x181)
+        var chain = new (int ParentIndex, short MaterialIndex, ushort Flags)[]
+        {
+            (-1, -1, flagDeflectedParent),      // #0 Air hits glacis -> Deflected
+            (0,   0, flagGougeDeflectParent),   // #1 GougeDeflect stub
+            (1,   0, flagRicochetGougePen),     // #2 Solid gouge continuation (83.1 mm)
+            (2,   0, flagPenetratedSolidChild), // #3 Solid 0x181 exiting glacis gouge
+            (3,  -1, flagPenetratedParent),     // #4 Air crosses gap -> genuinely penetrates turret ring (25 mm)
+            (4,   0, flagPenetratedSolidChild), // #5 Solid 0x181 exiting turret ring into interior
+        };
+        (int ParentIndex, short MaterialIndex, ushort Flags)? Lookup(int i) => i >= 0 && i < chain.Length ? chain[i] : null;
+        bool anc2 = ApheRules.HasDeflectedSolidAncestor(chain[2].ParentIndex, Lookup);
+        bool anc3 = ApheRules.HasDeflectedSolidAncestor(chain[3].ParentIndex, Lookup);
+        bool anc4 = ApheRules.HasDeflectedSolidAncestor(chain[4].ParentIndex, Lookup);
+        bool anc5 = ApheRules.HasDeflectedSolidAncestor(chain[5].ParentIndex, Lookup);
+        Check(anc2 && anc3, "1b HasDeflectedSolidAncestor catches both #2 gouge and #3 0x181 grandchild");
+        Check(!anc5, "1b HasDeflectedSolidAncestor resets cleanly after crossing Air (#4) into a real shot-trap (#5)");
+
+        var trap = new ApheShotState();
+        // #0 glacis ricochet (147.5 mm) -> rejected
+        if (ApheRules.ShouldCommitBlockRha(chain[0].Flags, false)) trap.AccumulatedRhaMm += 147.5;
+        // #2 glacis gouge (83.1 mm) -> rejected by anc2
+        if (ApheRules.ShouldCommitBlockRha(chain[2].Flags, anc2)) trap.AccumulatedRhaMm += 83.1;
+        bool armedOnGougeExit = ApheRules.CanArmFuseOnSolidExit(0, chain[3].Flags, anc3, true, trap.AccumulatedRhaMm, def);
+        // #4 turret ring real penetration (25.0 mm) -> accepted (Wait: #4 parent is #3 whose ancestor is #1, so #4 checks anc4? No! #4 is Air entering a new plate!)
+        // Wait: #4 starts in Air (MaterialIndex=-1), so its own parent #3 is solid from previous plate — #4 is a NEW Air->Solid impact!
+        if (ApheRules.ShouldCommitBlockRha(chain[4].Flags, false)) trap.AccumulatedRhaMm += 25.0;
+        bool armedAfterShotTrapPen = ApheRules.CanArmFuseOnSolidExit(0, chain[5].Flags, anc5, true, trap.AccumulatedRhaMm, def);
+        Check(!armedOnGougeExit && armedAfterShotTrapPen && Math.Abs(trap.AccumulatedRhaMm - 25.0) < 1e-6,
+            $"1b multi-hop ricochet gouge stays unarmed (0 mm) while genuine shot-trap arms cleanly on 25 mm penetration (rha={trap.AccumulatedRhaMm:0.0})");
+
         // 2. Real Air-space decision logic (DecideAirStep & StopDetonationOffset)
         var dOpen = ApheRules.DecideAirStep(0.60, 2.0, nextIsArmour: true, maxExitM: 2.05, minGapMm: 50, def, justArmed: true);
         Check(dOpen.Action == ApheAirAction.Detonate && Math.Abs(dOpen.OffsetMeters - 0.60) < 1e-6 && dOpen.Reason == "fuse-delay",
@@ -258,6 +330,23 @@ internal static class Feat022104ApheDetonationTests
             Check(apheKeys.All(k => !reopened.Active(k)) && reopened.Save().Ready,
                 "5b switching a duplicated APHE shell to kinetic hides and strips APHE fields cleanly on Save");
 
+            // 0.22.119: Upgrade renames legacy "APHE (enhanced spall)" -> "APHE" in both shells.json and sibling modules.json while keeping custom APHE settings
+            var migDir = Path.Combine(tempDir, "mig");
+            Directory.CreateDirectory(migDir);
+            var migRt = Path.Combine(migDir, "sprocket.expandedballistics.shells.json");
+            var migAu = Path.Combine(migDir, "sprocket.expandedballistics.modules.json");
+            var legacyJson = ReleaseProfiles.Defaults().Replace("\"label\": \"APHE\"", "\"label\": \"APHE (enhanced spall)\"");
+            File.WriteAllText(migRt, legacyJson);
+            var migInit = ShellEditorModel.Open(migRt, migAu, Path.Combine(migDir, "imp.json"), false, null, () => clockNow);
+            migInit.Save();
+            Check(ReleaseProfiles.Upgrade(migRt), "5c ReleaseProfiles.Upgrade migrates legacy 'APHE (enhanced spall)' label");
+            var migProfiles = ShellProfiles.Parse(File.ReadAllText(migRt));
+            var migReopen = ShellEditorModel.Open(migRt, migAu, Path.Combine(migDir, "imp.json"), false, null, () => clockNow);
+            Check(migProfiles.Single(p => p.Id == "aphe").Label == "APHE"
+                && !File.ReadAllText(migAu).Contains("APHE (enhanced spall)", StringComparison.Ordinal)
+                && !migReopen.Dirty,
+                "5c APHE label is 'APHE' in both shells.json and synced modules.json with zero Shell Editor conflict");
+
             // Read-only live config compatibility smoke test
             const string liveShells = @"E:\SteamLibrary\steamapps\common\Sprocket\BepInEx\config\sprocket.expandedballistics.shells.json";
             const string liveModules = @"E:\SteamLibrary\steamapps\common\Sprocket\BepInEx\config\sprocket.expandedballistics.modules.json";
@@ -276,6 +365,10 @@ internal static class Feat022104ApheDetonationTests
         var spallRuntime = Read("RuntimeSpall.cs");
         Check(spallRuntime.Contains("ApheRules.IsFuseArmed(", StringComparison.Ordinal)
             && spallRuntime.Contains("ApheRules.Effective(", StringComparison.Ordinal)
+            && spallRuntime.Contains("ApheRules.HasDeflectedSolidAncestor(", StringComparison.Ordinal)
+            && spallRuntime.Contains("ApheRules.ShouldCommitBlockRha(", StringComparison.Ordinal)
+            && spallRuntime.Contains("ApheRules.CanArmFuseOnSolidExit(", StringComparison.Ordinal)
+            && spallRuntime.Contains("PendingBlockRhaMm", StringComparison.Ordinal)
             && spallRuntime.Contains("ApheRules.DecideAirStep(", StringComparison.Ordinal)
             && spallRuntime.Contains("ApheRules.StopDetonationOffset(", StringComparison.Ordinal)
             && spallRuntime.Contains("ApheRules.Plan(", StringComparison.Ordinal)
@@ -290,12 +383,12 @@ internal static class Feat022104ApheDetonationTests
             && spallRuntime.Contains("FragmentFlag.OriginalPenetrator|FragmentFlag.Penetrated|FragmentFlag.Killed", StringComparison.Ordinal)
             && spallRuntime.Contains("planeNormal=UnityEngine.Vector3.zero", StringComparison.Ordinal)
             && spallRuntime.Contains("apheExtraBurst", StringComparison.Ordinal),
-            "6 RuntimeSpall wires per-shell ApheRules.Effective + Air-space APHE detonation + terminal Killed marker");
+            "6 RuntimeSpall wires per-shell ApheRules.Effective + ricochet-safe RHA/fuse gates + Air-space APHE detonation + terminal Killed marker");
 
-        Check(Read("Plugin.cs").Contains("\"0.22.112\"", StringComparison.Ordinal)
-            && Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.112</Version>", StringComparison.Ordinal)
-            && Read("RELEASE-NOTES.md").Contains("## 0.22.112", StringComparison.Ordinal),
-            "6 Plugin.cs, csproj, and RELEASE-NOTES.md carry version 0.22.112");
+        Check(Read("Plugin.cs").Contains("\"0.22.119\"", StringComparison.Ordinal)
+            && Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.119</Version>", StringComparison.Ordinal)
+            && Read("RELEASE-NOTES.md").Contains("## 0.22.119", StringComparison.Ordinal),
+            "6 Plugin.cs, csproj, and RELEASE-NOTES.md carry version 0.22.119");
 
         int hooks = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(f => { var r = f.Replace('\\', '/'); return !r.Contains("/tests/") && !r.Contains("/bin/") && !r.Contains("/obj/"); })
