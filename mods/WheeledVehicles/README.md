@@ -1,6 +1,6 @@
 # Sprocket Wheeled Vehicles
 
-Wheeled Vehicles turns any Sprocket chassis into a real wheeled vehicle with per-axle drive and steering, Ackermann steering geometry, pneumatic air-tyre wheels, tuned wheel suspension, and soft rubber tyre rolling audio.
+Wheeled Vehicles turns any Sprocket chassis into a wheeled vehicle with per-axle drive and steering, Ackermann steering geometry, pneumatic air-tyre wheels, tuned wheel suspension, and rubber tyre rolling audio.
 
 ![Air-tyre wheels and suspension under the hull](../../docs/img/wheeled-vehicles-tyres.jpg)
 
@@ -11,10 +11,10 @@ Wheeled Vehicles turns any Sprocket chassis into a real wheeled vehicle with per
 
 ## What it adds
 
-- **Quick wheeled presets** in the **Track** inspector: **4x4**, **6x4**, **6x6**, **8x4**, **8x8**, **10x10**, plus **Use air tyre wheel**.
-- **Per-axle drive and steering:** toggle **driven** per axle and set each axle's steering mode (**Front steer**, **Rear steer**, or **Fixed (no steer)**).
-- **Ackermann steering & suspension tuning:** configurable **Ackermann steering**, **Max steer angle**, **Tyre grip**, **Suspension stiffness**, **Suspension damping**, **Down travel (mm)**, and **Up travel (mm)**.
-- **Clean wheeled visuals & audio:** hides the track belt and end sprockets/idlers when wheeled mode is active, and replaces steel track clatter with soft rubber tyre rolling audio.
+- Quick wheeled presets in the **Track** inspector: `4x4`, `6x4`, `6x6`, `8x4`, `8x8`, `10x10`, plus **Use air tyre wheel**.
+- Per-axle drive and steering: toggle **driven** per axle and set each axle's steering mode (**Front steer**, **Rear steer**, or **Fixed (no steer)**).
+- Ackermann steering and suspension tuning: configurable **Ackermann steering**, **Max steer angle**, **Tyre grip**, **Suspension stiffness**, **Suspension damping**, **Down travel (mm)**, and **Up travel (mm)**.
+- Wheeled visuals and audio: hides the track belt and end sprockets or idlers when wheeled mode is active, and replaces steel track clatter with rubber tyre rolling audio.
 
 ![Track inspector with 4x4 to 10x10 presets, per-axle drive and steering, and suspension settings](../../docs/img/wheeled-vehicles-inspector.jpg)
 
@@ -25,7 +25,7 @@ Wheeled Vehicles turns any Sprocket chassis into a real wheeled vehicle with per
 1. Open the vehicle designer and select the **Track** / running gear section.
 2. Pick one of the **Quick presets** (`4x4`, `6x4`, `6x6`, `8x4`, `8x8`, `10x10`) and click **Use air tyre wheel** if you want pneumatic tyres.
 3. Fine-tune **Per-axle drive & steering** and **Steering & tyres** (Ackermann steering, max steer angle, tyre grip, suspension firmness/damping, and travel).
-4. Start a test drive or battle to drive with real wheeled steering and physics. Settings are saved in the vehicle's `.blueprint`.
+4. Start a test drive or battle to drive with wheeled steering and physics. Settings are saved in the vehicle's `.blueprint`.
 
 ## Settings
 

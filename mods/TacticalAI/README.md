@@ -1,6 +1,6 @@
 # Sprocket Tactical AI
 
-Tactical AI gives AI-controlled tanks smarter, role-aware combat behavior in Sprocket. At spawn, each AI vehicle is analyzed and assigned a battlefield role based on its armour, mobility, gun, depression, stabilizer, wheels, missiles, and smoke launchers.
+Tactical AI gives AI-controlled tanks role-aware combat behaviour in Sprocket. At spawn, each AI vehicle is analysed and assigned one of six battlefield roles based on its armour, mobility, gun, depression, stabiliser, wheels, missiles, and smoke launchers.
 
 - Version: 0.1.5
 - Plugin GUID: `sprocket.tacticalai`
@@ -10,20 +10,20 @@ Tactical AI gives AI-controlled tanks smarter, role-aware combat behavior in Spr
 
 ## What it adds
 
-- **Automatic role detection (6 roles):** *Heavy Brawler*, *Hull-Down MBT*, *Light Flanker / Wheeled*, *IFV / Autocannon & ATGM*, *Casemate Sniper*, and *Peek-a-Boom*.
-- **Tactical combat behavior:** AI tanks seek hull-down positions or clear steep crests when gun depression is limited, angle heavy armour during reloads, flank aggressively with light or wheeled vehicles, keep up suppressive fire, and reposition when blocked.
-- **Alert flank awareness:** AI commanders turn their attention and turret toward exposed threats firing from the flank instead of staying tunnel-visioned on hidden targets.
-- **Forgiving ammo & autoloader handling:** AI tanks automatically adapt over-capacity ammo mixes and replace unavailable or date-locked shells so saved design quirks never leave AI unable to shoot.
-- **Game mode aware:** active in Custom Battles and Scenarios.
+- Automatic role detection across six roles: *Heavy Brawler*, *Hull-Down MBT*, *Light Flanker / Wheeled*, *IFV / Autocannon & ATGM*, *Casemate Sniper*, and *Peek-a-Boom*.
+- Role-based combat tactics: AI tanks seek hull-down positions or clear steep crests when gun depression is limited, angle heavy armour during reloads, flank aggressively with light or wheeled vehicles, keep up suppressive fire, and reposition when blocked.
+- Flank awareness: AI commanders turn their attention and turret toward exposed threats firing from the flank instead of staying locked onto hidden targets.
+- Ammo and autoloader adaptation: AI tanks adapt over-capacity ammo mixes and replace unavailable or date-locked shells so saved design quirks do not leave them unable to shoot.
+- Active in Custom Battles and Scenarios.
 
 ## How to use it
 
 1. Install the pack and start a Custom Battle or Scenario. Tactical AI runs automatically on spawned AI vehicles.
-2. Open **Settings → Mod Settings → Tactical AI** to toggle the mod per game mode or team, enable/disable individual behaviors, or override tank roles.
+2. Open **Settings > Mod Settings > Tactical AI** to toggle the mod per game mode or team, enable or disable individual behaviours, or override tank roles.
 
 ## Settings
 
-The settings file is `BepInEx\config\sprocket.tacticalai.cfg`. All player-facing options are available in-game under **Settings → Mod Settings → Tactical AI**.
+The settings file is `BepInEx\config\sprocket.tacticalai.cfg`. All player-facing options are available in-game under **Settings > Mod Settings > Tactical AI**.
 
 ## Building
 

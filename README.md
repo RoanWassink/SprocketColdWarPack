@@ -16,11 +16,11 @@ The mods work on their own, but they are made to be installed together as one pa
 
 ### Destructible armour: Plate Destruction
 
-Armour plates, side skirts, and applique panels take real, visible battle damage instead of staying pristine. Heavy HE, HESH, HEAT, and blast hits dent thick steel inward, punch glowing holes clean through plates, and tear open hulls and side skirts — exposing the crew and internals underneath and letting follow-up shots pass straight through the breach.
+Armour plates, side skirts, and applique panels take visible battle damage instead of staying intact. Heavy HE, HESH, HEAT, and blast hits dent thick steel inward, punch glowing holes through plates, and tear open hulls and side skirts, exposing the crew and internals underneath so follow-up shots pass straight through the breach.
 
-- **Local thickness & solid torn edges:** damage is calculated per cell from the plate's actual thickness, with solid steel rim walls along tears and holes.
-- **Mirrored sides break independently:** losing your right side skirt leaves the left side intact, and destroyed sections are removed from the armour calculation.
-- **Inter-plate shielding:** intact outer plates protect the hull or composite blocks behind them until they are breached.
+- Damage is calculated per cell from each plate's local thickness, with solid steel rim walls along tears and holes.
+- Mirrored sides break independently: losing your right side skirt leaves the left side intact, and destroyed sections are removed from the armour calculation.
+- Intact outer plates protect the hull or composite blocks behind them until they are breached.
 
 ![Front hull armour torn open by blast damage, exposing the driver inside](docs/img/plate-destruction-hull-breach.jpg)
 
@@ -96,7 +96,7 @@ Turn any plate structure into **camo nets, canvas tarps, rubber mudflaps, or hin
 
 - **Cloth, rubber, and hinged motion.** Drape camo netting over a turret or barrel, flex thick rubber mudflaps and side skirts over bumps, or let hinged armour plates swing under gravity (carrying anything attached to them).
 - **Reacts to the world.** Plates respond to vehicle movement, wind, nearby muzzle blasts, and engine/vent airflow.
-- **Custom looks & pinning.** Choose from Canvas, Camo Net (with alpha cutout and shadows), Rubber, Wood, Glass, or your own PNG textures—with automatic anchor pinning to nearby hull/turret parts or manual edge pinning.
+- Choose from Canvas, Camo Net (with alpha cutout and shadows), Rubber, Wood, Glass, or your own PNG textures, with automatic anchor pinning to nearby hull/turret parts or manual edge pinning.
 
 ### Mast, hinge and signals
 
@@ -145,7 +145,7 @@ Every mod has a folder in [`mods`](mods) with its own page: what it does, its se
 | [Stabilization](mods/Stabilization) | 0.7.4 | Gun stabiliser |
 | [Engine Expansion](mods/EngineExpansion) | 0.7.4 | Diesel and gas turbine engines, power pack |
 | [Freeform Fuel Tank](mods/FreeformFuelTank) | 0.1.4 | Shapeable freeform fuel tank with automatic volume & mass |
-| [Wheeled Vehicles](mods/WheeledVehicles) | 0.4.3 | Real 4x4–10x10 wheeled chassis, per-axle steering & air-tyre wheels |
+| [Wheeled Vehicles](mods/WheeledVehicles) | 0.4.3 | Real 4x4 to 10x10 wheeled chassis, per-axle steering & air-tyre wheels |
 | [Smoke Launchers](mods/SmokeLaunchers) | 0.2.5 | Smoke launcher bank |
 | [Telescopic Mast](mods/TelescopicMast) | 0.9.10 | Mast, hinge, turntable, signal editor |
 | [Emitter](mods/Emitter) | 0.1.3 | Ejected shell casings |
