@@ -2,6 +2,8 @@
 
 Visual plate-look and soft-body / hinged plate motion mod for Sprocket (BepInEx 6 IL2CPP).
 
+![Multi-axle wheeled vehicle with rubber and hinged skirts](../../docs/img/wheeled-and-floppy-skirts.jpg)
+
 - Version: 0.3.10
 - Needs: no other mod
 

@@ -24,6 +24,8 @@ Oscillating Turret adds two ways to build a gun that tilts together with a large
 2. Place the elevation drive upright on an azimuth turret ring. Attach the upper turret to it.
 3. Open the properties of the turret motor and set the elevation arc. Assign the turret motor and a gun-layer crew member.
 4. For the Heavy Trunnion Mount, place the mantlet part and the laying drive part. Keep the laying drive within 1.5 m of the trunnions.
+
+![Heavy Trunnion Mount elevation assembly](../../docs/img/oscillating-trunnion-mount.jpg)
 5. Start a test drive. The upper turret tilts together with the gun.
 <!-- SCREENSHOT: oscillating-turret.png (a tank with the oscillating turret) -->
 

@@ -67,6 +67,8 @@ Wood, rubber, fabric and glass can use your own textures. Put them in the folder
 
 ![Reactive armour bricks on the hull and turret of a T-72](../../docs/img/era-bricks.webp)
 
+![Turret fitted with satin army-green ERA blocks, thermal sight, IR searchlight, and smoke launchers](../../docs/img/turret-era-thermals-smoke.jpg)
+
 A tandem warhead can set off blocks with its first charge before the main charge arrives, so no guaranteed defeat of ERA by tandem HEAT is claimed. Repeated shots in the armour simulator are previews and do not use up the ERA on your tank.
 
 ### Guided missiles
@@ -93,6 +95,8 @@ Computer-controlled gunners lead their target. The details of motor, guidance an
 ![The combat report after a hit: the layers the shell went through and where it stopped](../../docs/img/combat-report.webp)
 
 ![Forensic Investigation for HE blast damage: breach capacity vs armour thickness and affected crew/modules](../../docs/img/forensic-he-blast-damage.jpg)
+
+![Forensic Investigation for a 155 mm HE breached impact with stripped ERA and compartment overpressure](../../docs/img/forensic-he-breached.jpg)
 
 The damage feed is a small list on the screen that shows penetrations, damage and ERA that went off. It is off by default.
 

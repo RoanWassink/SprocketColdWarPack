@@ -27,7 +27,7 @@ Visual Effects adds a visual layer to cannon shots: a muzzle blast, smoke puffs 
 2. Fire a cannon of 50 mm or more in a test drive. You see the blast, the smoke and the dust.
 3. To change how it looks, edit the file `BepInEx\config\sprocket.visualeffects.cfg` (see Settings below).
 
-<!-- SCREENSHOT: visual-effects.png (a muzzle blast with smoke and dust in game) -->
+![Muzzle blast, shockwave ring, and dust kicked up when firing](../../docs/img/visual-effects-muzzle-blast.jpg)
 
 ### Lamps
 

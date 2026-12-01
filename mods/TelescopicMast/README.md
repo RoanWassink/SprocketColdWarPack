@@ -57,6 +57,8 @@ The hinge is also how you make hatches that open and close. Build the hatch on a
 
 ![A hatch on a tank roof, opened on a hinge](../../docs/img/hinge-hatch.webp)
 
+![Close-up of an open hinged hatch on the turret roof](../../docs/img/hinge-hatch-open.jpg)
+
 Variations on the same pattern:
 
 - Use AND to open the flap only when the gun fired and the brake is held. Use OR to let either a key or the gun open it. Use NOT to turn a signal around, for example to keep a lamp on while the brake is not pressed.

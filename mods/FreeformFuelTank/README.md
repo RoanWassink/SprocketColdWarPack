@@ -16,6 +16,8 @@ Freeform Fuel Tank adds a shapeable freeform fuel tank part to the Sprocket vehi
 ## How to use it
 
 1. Open the vehicle designer and place a **Freeform Fuel Tank** from the parts list.
+
+![Freeform Fuel Tank part in the Fuel Tanks designer tab](../../docs/img/freeform-fuel-tank-part.png)
 2. Shape the tank with the freeform edit tools to fit inside sponsons, turret cheeks, or custom hull spaces.
 3. Capacity and mass update automatically from the enclosed volume.
 

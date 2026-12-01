@@ -17,7 +17,8 @@ Version 0.5.2. It needs [Keybinds](../Keybinds) for its keys.
 1. Open the tank designer and select the suspension. In the suspension list, pick "Hydropneumatic".
 <!-- SCREENSHOT: hydro-suspension-list.png (the suspension list with Hydropneumatic selected) -->
 2. In the suspension settings, set the wheel travel and the other values to taste. New profiles start with 100 mm of travel up and down, at the front and at the rear. The button "Reset HPS settings" puts all values back to their defaults.
-<!-- SCREENSHOT: hydro-settings.png (the Hydropneumatic settings in the suspension panel) -->
+
+![Hydropneumatic suspension settings panel with Auto-level pitch and Side lean](../../docs/img/hydropneumatic-panel.jpg)
 3. If you want to control front and rear separately, switch on independent control in the same settings.
 4. Open the game's Settings screen, go to Controls, and open the mod keybinds panel. Under the labels starting with "HPS /" set a key for each action. The mod sets no keys itself.
 <!-- SCREENSHOT: hydro-keybinds.png (the HPS actions in the mod keybinds panel) -->

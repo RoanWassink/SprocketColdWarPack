@@ -34,6 +34,8 @@ Thermal Sight adds night vision to the gunner's sights in Sprocket. The sensors 
    - `Reload profiles` — reloads `thermal-models.json` without restarting
 6. In a test drive or battle, aim through the sight and switch the night vision on. Gen 3 sensors that are cooled start with a grey, noisy picture and a countdown of 20 seconds. After that the image is live. A sight stays cooled for the rest of the mission, and only a new vehicle or a new mission starts the cooling again.
 ![A thermal sight in white-hot mode: a hot tank stands out, with heading scale, loaded shell and elevation on screen](../../docs/img/thermal-view.webp)
+
+![EMES 15 12x thermal sight view at 608 m in white-hot mode](../../docs/img/thermal-sight-emes15-view.jpg)
 7. Press the range key to take a reading. The reading appears on screen for a few seconds, and the aim is corrected for bullet drop.
 
 The picture below shows sights and rangefinders from the pack.

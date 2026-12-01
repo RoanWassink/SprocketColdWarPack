@@ -18,6 +18,8 @@ Wheeled Vehicles turns any Sprocket chassis into a real wheeled vehicle with per
 
 ![Track inspector with 4x4 to 10x10 presets, per-axle drive and steering, and suspension settings](../../docs/img/wheeled-vehicles-inspector.jpg)
 
+![Multi-axle wheeled vehicle on the proving ground with rubber and hinged skirts](../../docs/img/wheeled-and-floppy-skirts.jpg)
+
 ## How to use it
 
 1. Open the vehicle designer and select the **Track** / running gear section.

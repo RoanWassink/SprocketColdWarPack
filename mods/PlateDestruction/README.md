@@ -4,6 +4,10 @@ Plate Destruction lets armour plates and applique panels take visible and struct
 
 ![Front hull armour torn open by blast damage, exposing the driver inside](../../docs/img/plate-destruction-hull-breach.jpg)
 
+![Glowing 3D see-through penetration hole in lower hull armour with fire visible behind it](../../docs/img/plate-destruction-3d-hole.jpg)
+
+![Whole front hull plate torn away with the cannon assembly detached on the ground](../../docs/img/plate-destruction-cannon-detached.jpg)
+
 - Version: 1.1.6
 - Plugin GUID: `nero.sprocket.platedestruction.p0`
 - Needs: no other mod

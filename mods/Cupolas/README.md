@@ -4,6 +4,8 @@ Cupolas adds modern commander's cupolas (T-90A, T-80BVM, Abrams, Challenger, and
 
 ![Mast, hinge, turntable, emitter and cupola](../../docs/img/mast-hinge-rotator-emitter-cupola.png)
 
+![Modern commander's cupolas and driver's hatch lineup](../../docs/img/cupolas-and-sights-lineup.jpg)
+
 - Version: 0.1.0
 - Plugin GUID: `sprocket.cupolas`
 - Needs: no other mod
