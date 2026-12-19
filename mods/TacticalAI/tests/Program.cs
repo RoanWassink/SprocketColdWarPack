@@ -23,7 +23,7 @@ public static class Program
         total += bridges;
 
         int hooks = HookAuditTests.Run();
-        Console.WriteLine($"[PASS] HookAuditTests (ICF=1 vs 26757044): {hooks} assertions");
+        Console.WriteLine($"[PASS] HookAuditTests (ICF=1): {hooks} assertions");
         total += hooks;
 
         int assembly = AssemblyChecks.Run();

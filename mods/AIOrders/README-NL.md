@@ -1,6 +1,6 @@
 # AI Orders 0.5.3 — zichtbare kaartfeedback
 
-Testbuild voor Sprocket **0.2.56.2 Experimental** en BepInEx 6 IL2CPP; HUD en kaart zijn nog niet in-game bevestigd (zie [TESTPLAN.md](TESTPLAN.md)). Wat er per versie veranderde staat in [CHANGELOG.md](CHANGELOG.md); deze tekst beschrijft de bediening die sinds 0.5.0 geldt.
+AI Orders 0.5.4 is geladen tijdens een Expedition-gevecht in Sprocket **0.2.57.2** met BepInEx 6 IL2CPP. De afzonderlijke kaartopdrachten moeten nog verder worden getest (zie [TESTPLAN.md](TESTPLAN.md)). Wat er per versie veranderde staat in [CHANGELOG.md](CHANGELOG.md). Deze tekst beschrijft de bediening die sinds 0.5.0 geldt.
 
 Vereist: **Sprocket UI Kit ≥0.1.2 <0.2.0** (`sprocket.uikit`) en **Sprocket Keybinds ≥0.1.7 <0.2.0** (`sprocket.keybinds`). Beide mods moeten afzonderlijk in de game staan; hun DLL's worden niet meegeleverd. Optioneel: **Sprocket Expedition** (`sprocket.expedition`, zachte afhankelijkheid); in Expedition-gevechten geeft AI Orders zijn orders aan Expedition door.
 

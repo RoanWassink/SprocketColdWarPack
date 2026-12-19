@@ -17,8 +17,14 @@ twins=sorted(set((a,b,int(c)) for a,b,c in re.findall(r'//\s*ICF-TWIN:\s*(\w+)::
 infos=sorted(set((a,b,int(c)) for a,b,c in re.findall(r'//\s*ICF-INFO:\s*(\w+)::(\w+)/(\d+)',text)))
 d=json.load(open(meth,encoding='utf-8-sig'))
 sha=hashlib.sha256(open(ga,'rb').read()).hexdigest().upper()
-BASE='77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388'  # full SHA256 of the GameAssembly.dll the address list was made from (buildid 26757044, dump of 2026-11-18, all 225 assemblies); previous build 3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B (2026-10-04 dump)
-lines=[f'GameAssembly.dll SHA256 {sha}',f'methods.json baseline: {BASE} (buildid 26757044 dump) -> {"MATCH" if sha==BASE else "MISMATCH, re-resolve before trusting the RVAs"}',f'[HarmonyPatch count in source: {len(re.findall(r"HarmonyPatch\(typeof",text))}; overload markers: {len(overloads)}; twin markers: {len(twins)}']
+# Bind 0.2.57.2 to the verified signatures and RVAs, independent of JSON formatting and method order.
+methods_sha=hashlib.sha256('\n'.join(sorted(m['Name']+' '+m['RVA'] for m in d)).encode()).hexdigest().upper()
+if methods_sha=='04F0112160E6E9F82AA93E1F3BFDFBD50F82DC742072C79699719E73FD8F5312':
+    build,BASE=27481855,'3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3'
+else:
+    # Retain the original GameAssembly check for the 2026-11-18 dump.
+    build,BASE=26757044,'77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388'
+lines=[f'GameAssembly.dll SHA256 {sha}',f'methods.json baseline: {BASE} (buildid {build} dump) -> {"MATCH" if sha==BASE else "MISMATCH, re-resolve before trusting the RVAs"}',f'[HarmonyPatch count in source: {len(re.findall(r"HarmonyPatch\(typeof",text))}; overload markers: {len(overloads)}; twin markers: {len(twins)}']
 bad=0
 if sha!=BASE:bad+=1
 def nparams(name):

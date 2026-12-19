@@ -4,13 +4,12 @@ namespace SprocketExpandedBallistics;
 /// <summary>
 /// 0.22.95 (brief FEAT-0.22.95-GAME-BUILD-GATE): the game-build hash gate. Checks, in the pure test build
 /// (EB_PURE_SOLID_MARK compiles only the pure core of GameBuildGate.cs):
-/// 1. Decide(): both audited hashes -> true, unknown hash -> false, unknown + trust -> true, null (read
-///    failure) -> false; the hash compare is case-insensitive and two hashes are listed.
+/// 1. Audited hashes, unknown builds, trust override and build-specific mesh targets.
 /// 2. Source text: every part-B hook class is patched only at call sites behind GameBuildGate.AllowHotPath,
 ///    and the parity file gates its FinalInput install; the skipped classes never set Ready/Patched ungated;
 ///    ATGM (dependent on the shell-selection hooks) stays off with one Info line.
-/// 3. The "[HarmonyPatch" line count in the non-test sources stays 47.
-/// 4. The log texts and the cfg key of the gate exist in GameBuildGate.cs; Plugin.cs wires it and is 0.22.95.
+/// 3. The "[HarmonyPatch" line count in the non-test sources stays 48.
+/// 4. The log texts and the cfg key of the gate exist in GameBuildGate.cs and Plugin.cs wires it.
 /// 7. With EB_BASE_SRC set, a file ledger against the pre-change snapshot: only the planned files differ.
 /// </summary>
 internal static class Feat02295GameBuildGateTests
@@ -34,6 +33,7 @@ internal static class Feat02295GameBuildGateTests
         // ================= 1. Decide() =================
         const string oldHash="3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B";
         const string newHash="77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388";
+        const string currentHash="3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3";
         const string unknownHash="0000000000000000000000000000000000000000000000000000000000000000";
         Check(GameBuildGate.Decide(oldHash,false),"1 Decide: audited hash 3E580828...C17B -> true");
         Check(GameBuildGate.Decide(newHash,false),"1 Decide: audited hash 77FC6017...5388 -> true");
@@ -43,8 +43,22 @@ internal static class Feat02295GameBuildGateTests
         Check(!GameBuildGate.Decide(null,false),"1 Decide: null hash (GameAssembly.dll unreadable) -> false (treated as unknown)");
         Check(GameBuildGate.Decide(null,true),"1 Decide: null hash + trust -> true");
         Check(GameBuildGate.Decide(oldHash,true)&&GameBuildGate.Decide(newHash,true),"1 Decide: known hash + trust -> true");
-        Check(GameBuildGate.KnownHashes.Length==2&&GameBuildGate.KnownHashes.Contains(oldHash,StringComparer.Ordinal)&&GameBuildGate.KnownHashes.Contains(newHash,StringComparer.Ordinal),
-            "1 exactly the two audited hashes are listed");
+        Check(GameBuildGate.Decide(currentHash,false),"1 Decide: 0.2.57.2 is audited");
+        Check(GameBuildGate.KnownHashes.Length==3&&new[]{oldHash,newHash,currentHash}.All(h=>GameBuildGate.KnownHashes.Contains(h,StringComparer.Ordinal)),
+            "1 exactly the three audited hashes are listed");
+        foreach(var hash in new[]{oldHash,newHash,currentHash})
+        {
+            Check(GameBuildGate.PrepareMeshHook(hash,null)&&GameBuildGate.PrepareMeshHook(hash,"Build"),"1 class preparation and unrelated targets retained");
+            Check(GameBuildGate.PrepareMeshHook(hash,"RequestMeshRefresh")==(hash!=currentHash)&&
+                  GameBuildGate.PrepareMeshHook(hash,"RequestRebuild")==(hash==currentHash),"1 only the audited mesh target for "+hash[..8]);
+        }
+        foreach(var file in new[]{"NativeCassetteGeometry.cs","RuntimeCompositePlate.cs","RuntimeCassettePlateVisual.cs"})
+        {
+            var source=Read(file);
+            Check(source.Contains("[HarmonyPrepare]")&&source.Contains("GameBuildGate.PrepareMeshHook(GameBuildGate.Hash,original?.Name)")&&
+                  source.Contains("nameof(PlateStructure.RequestMeshRefresh)")&&source.Contains("nameof(Sprocket.Vehicles.VehicleComponent.RequestRebuild)")&&
+                  source.Contains("TryCast<PlateStructure>() is { meshRefresh:true } plate)Modified(plate)"),"1 build selection and pending plate filter in "+file);
+        }
 
         // ================= 2. every part-B class patches only behind the gate =================
         var files=Directory.EnumerateFiles(root,"*.cs",SearchOption.AllDirectories)
@@ -91,8 +105,8 @@ internal static class Feat02295GameBuildGateTests
         Check(gate.Contains("internal static bool AllowHotPath")&&gate.Contains("internal static string? Hash")&&gate.Contains("internal static bool Known"),"4 API AllowHotPath / Hash / Known present");
 
         // ================= 5. wiring and version =================
-        Check(plugin.Contains("\"0.22.113\""),"5 Plugin.cs version 0.22.113 (0.22.95 gate unchanged)");
-        Check(Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.113</Version>"),"5 csproj version 0.22.113");
+        Check(plugin.Contains("\"0.22.120\""),"5 Plugin.cs version 0.22.120");
+        Check(Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.120</Version>"),"5 csproj version 0.22.120");
         Check(plugin.Contains("GameBuildGate.Configure(Config,Log);"),"5 Plugin.Load binds the gate config");
         Check(plugin.IndexOf("GameBuildGate.Configure",StringComparison.Ordinal)>=0&&
               plugin.IndexOf("GameBuildGate.Configure",StringComparison.Ordinal)<plugin.IndexOf("PatchAll(typeof(NativeCassetteGeometry)",StringComparison.Ordinal),

@@ -22,6 +22,7 @@ public static class AssemblyChecks
     {
         "3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B",
         "77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388",
+        "3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3",
     };
 
     public static int Run()
@@ -29,7 +30,7 @@ public static class AssemblyChecks
         int passed = 0;
         string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
         string dllPath = Path.Combine(repoRoot, "build", "SprocketTacticalAI.dll");
-        string gamerefDir = Path.GetFullPath(Path.Combine(repoRoot, "..", "..", "gameref"));
+        string gamerefDir = (string)AppContext.GetData("TacticalAI.GameDir")!;
         string interopDir = Path.Combine(gamerefDir, "BepInEx", "interop");
         string coreDir = Path.Combine(gamerefDir, "BepInEx", "core");
 
@@ -70,7 +71,7 @@ public static class AssemblyChecks
             Require(found, $"SoftDependency declared for {guid}", ref passed);
         }
 
-        // Verify GameBuildGate contains both qualified GameAssembly hashes in IL ldstr operands.
+        // Verify GameBuildGate contains all qualified GameAssembly hashes in IL ldstr operands.
         var allStrings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var t in mod.GetTypes())
         {

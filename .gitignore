@@ -3,6 +3,7 @@ bin/
 obj/
 out/
 *.pdb
+*.deps.json
 
 # Compiled mods are distributed through GitHub Releases, not git
 *.dll

@@ -101,7 +101,14 @@ internal static class NativeCassetteGeometry
         cache.Remove(mesh);failed.Remove(mesh);
     }
     internal static void Clear(){cache.Clear();failed.Clear();warnings=0;}
-    // ICF: shared with OnAssignedMeshModified; no argument registers may be read.
+    [HarmonyPrepare]
+    private static bool Prepare(System.Reflection.MethodBase? original)=>GameBuildGate.PrepareMeshHook(GameBuildGate.Hash,original?.Name);
+    [HarmonyPostfix,HarmonyPatch(typeof(Sprocket.Vehicles.VehicleComponent),nameof(Sprocket.Vehicles.VehicleComponent.RequestRebuild))]
+    private static void Rebuild(Sprocket.Vehicles.VehicleComponent __instance)
+    {
+        if(__instance?.TryCast<PlateStructure>() is { meshRefresh:true } plate)Modified(plate);
+    }
+    // Older builds only. Shared with OnAssignedMeshModified, so read only the instance.
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructure),nameof(PlateStructure.RequestMeshRefresh))]
     private static void Modified(PlateStructure __instance){if(__instance==null)return;Invalidate(__instance);}
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructureMesh),nameof(PlateStructureMesh.FromJson))]

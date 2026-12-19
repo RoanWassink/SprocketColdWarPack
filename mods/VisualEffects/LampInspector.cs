@@ -1,7 +1,4 @@
-using System.Diagnostics;
 using System.Reflection;
-using System.Security.Cryptography;
-using BepInEx;
 using Il2CppInterop.Runtime;
 using Sprocket.UI;
 using Sprocket.VehicleDesigner.Modules;
@@ -15,24 +12,16 @@ namespace SprocketVisualEffects;
 // removes only this section. Values are stored per lamp through the Mast (SetPartData).
 internal static class LampInspector
 {
-    internal const long OnGuiRva=0x1F92E50;
     private static bool open=true;
     private static string status="";
     private static int warnings;
     internal static MethodInfo Method()=>typeof(VehicleObjectEditor).GetMethod(nameof(VehicleObjectEditor.OnGUI),new[]{typeof(IGUILayout)})??throw new MissingMethodException("VehicleObjectEditor.OnGUI(IGUILayout) changed");
-    internal static unsafe bool Compatible(out string reason)
+    internal static bool Compatible(out string reason)
     {
-        if(!HookGuard.IsAuditedGameHash(out var hashReason)){reason=hashReason;return false;}
+        if(!HookGuard.TryGetHooks(out var hooks,out reason))return false;
         var m=Method();
-        if(m.ReturnType!=typeof(void)||m.GetParameters().Length!=1){reason="OnGUI signature differs";return false;}
-        var fields=typeof(VehicleObjectEditor).GetFields(BindingFlags.NonPublic|BindingFlags.Static).Where(f=>f.Name.StartsWith("NativeMethodInfoPtr_OnGUI_")).ToArray();
-        if(fields.Length!=1){reason="OnGUI native pointer field missing/ambiguous";return false;}
-        var info=(IntPtr)fields[0].GetValue(null)!;
-        var native=Il2CppInterop.Runtime.Runtime.UnityVersionHandler.Wrap((Il2CppInterop.Runtime.Runtime.Il2CppMethodInfo*)info).MethodPointer;
-        using var process=Process.GetCurrentProcess();
-        var module=process.Modules.Cast<ProcessModule>().Single(x=>string.Equals(x.ModuleName,"GameAssembly.dll",StringComparison.OrdinalIgnoreCase));
-        if(native.ToInt64()-module.BaseAddress.ToInt64()!=OnGuiRva){reason="OnGUI native address differs from the audited unique RVA";return false;}
-        reason="hash, signature and unique native RVA match";return true;
+        if(m.IsStatic||m.ReturnType!=typeof(void)||m.GetParameters().Length!=1){reason="OnGUI signature differs";return false;}
+        return HookGuard.CheckNativeMethod(typeof(VehicleObjectEditor),"NativeMethodInfoPtr_OnGUI_",hooks.OnGuiToken,hooks.OnGui,out reason);
     }
     private static void Warn(string what,Exception ex){if(warnings++<3)Plugin.Instance.Log.LogWarning("Lamp inspector "+what+": "+ex.GetType().Name+": "+ex.Message);}
     private static UnityAction<int> IntAction(Action<int> a)=>DelegateSupport.ConvertDelegate<UnityAction<int>>(a)!;

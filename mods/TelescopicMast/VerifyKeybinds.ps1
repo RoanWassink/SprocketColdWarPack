@@ -25,7 +25,7 @@ try {
  $plugin=$assembly.MainModule.Types | Where-Object FullName -eq 'SprocketTelescopicMast.Plugin'
  $dependency=@($plugin.CustomAttributes | Where-Object AttributeType -ne $null | Where-Object {$_.AttributeType.FullName -eq 'BepInEx.BepInDependency'})
  $info=@($plugin.CustomAttributes | Where-Object {$_.AttributeType.FullName -eq 'BepInEx.BepInPlugin'})
- if($info.Count -ne 1 -or $info[0].ConstructorArguments[2].Value -ne '0.9.9'){throw 'DLL is not 0.9.9; build/copy the fresh 0.9.9 DLL first.'}
+ if($info.Count -ne 1 -or $info[0].ConstructorArguments[2].Value -ne '0.9.10'){throw 'DLL is not 0.9.10; build/copy the fresh 0.9.10 DLL first.'}
  $kb=@($dependency | Where-Object {$_.ConstructorArguments[0].Value -eq 'sprocket.keybinds'})
  if($dependency.Count -ne 2 -or $kb.Count -ne 1 -or $kb[0].ConstructorArguments[1].Value -ne '>=0.1.3 <0.2.0'){throw 'Incorrect Keybinds dependency range (expected Keybinds + UI Kit dependencies)'}
  $runtime=$assembly.MainModule.Types | Where-Object FullName -eq 'SprocketTelescopicMast.MastRuntime'

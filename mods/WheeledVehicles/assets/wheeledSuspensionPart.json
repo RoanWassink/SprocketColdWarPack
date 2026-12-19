@@ -178,11 +178,7 @@
       {
         "fileID": "springObject",
         "parentFileID": "armObject",
-        "localPosition": [
-          -0.21,
-          0.1,
-          -0.5
-        ],
+        "localPosition": [],
         "localRotation": [],
         "localScale": [],
         "components": [
@@ -196,7 +192,9 @@
               "modelLength": 1200,
               "armHorizontalOffset": -210,
               "armVerticalOffset": 100,
-              "armForwardOffset": 0
+              "armForwardOffset": 0,
+              "minSpringOffset": 0,
+              "maxSpringOffset": 210
             }
           },
           {

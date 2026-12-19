@@ -58,6 +58,9 @@ foreach($t in $targets){
 }
 $hash=(Get-FileHash -Algorithm SHA256 (Join-Path $GameDir 'GameAssembly.dll')).Hash
 "GameAssembly SHA256 $hash"
-if($hash -ne '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388'){ "FAIL unexpected game binary"; $bad++ }
+if($hash -notin @(
+ '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388',
+ '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3'
+)){ "FAIL unexpected game binary"; $bad++ }
 if($bad -gt 0){ "FAIL $bad hook-address checks"; exit 1 }
 "PASS $($targets.Count) unique hook targets; current Cpp2IL RVAs share no other method$(if($ReferenceIndex){'; old/new addresses and lengths compared above'})."

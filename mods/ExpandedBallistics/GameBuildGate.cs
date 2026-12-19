@@ -14,14 +14,29 @@ namespace SprocketExpandedBallistics;
 /// </summary>
 internal static class GameBuildGate
 {
+    internal const string Build02572="3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3";
     /// <summary>Audited GameAssembly.dll SHA256 hashes, uppercase hex.</summary>
     internal static readonly string[] KnownHashes=
     {
         "3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B",
-        "77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388"
+        "77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388",
+        Build02572
     };
     /// <summary>Pure core decision, unit-testable without the game: an audited hash, or an explicit trust override. A null hash (read failure) is treated as unknown.</summary>
     internal static bool Decide(string? hash,bool trust)=>trust||(hash!=null&&KnownHashes.Contains(hash,StringComparer.OrdinalIgnoreCase));
+    // Harmony calls Prepare once without a target, then once per original. On 0.2.57.2
+    // RequestMeshRefresh and OnAssignedMeshModified share 0x1E8EFF0. Both set meshRefresh
+    // and tail-call the unique VehicleComponent.RequestRebuild (0x1FE4ED0).
+    internal static bool PrepareMeshHook(string? hash,string? method)
+    {
+        var rebuild=string.Equals(hash,Build02572,StringComparison.OrdinalIgnoreCase);
+        return method switch
+        {
+            "RequestMeshRefresh"=>!rebuild,
+            "RequestRebuild"=>rebuild,
+            _=>true
+        };
+    }
 #if !EB_PURE_SOLID_MARK
     internal const string Section="Game build gate";
     internal const string TrustKey="TrustUnknownGameBuild";

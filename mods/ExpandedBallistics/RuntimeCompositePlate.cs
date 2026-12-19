@@ -95,7 +95,14 @@ internal static class RuntimeCompositePlate
     private static void Loaded(PlateStructureMesh __instance)=>Invalidate(__instance.Pointer);
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructureMesh),nameof(PlateStructureMesh.LoadBlueprint),new[]{typeof(Sprocket.Vehicles.MeshGeneration.PlateStructureMeshBlueprint)})]
     private static void ShapeLoaded(PlateStructureMesh __instance)=>Invalidate(__instance.Pointer);
-    // ICF: shared with OnAssignedMeshModified; no argument registers may be read.
+    [HarmonyPrepare]
+    private static bool Prepare(System.Reflection.MethodBase? original)=>GameBuildGate.PrepareMeshHook(GameBuildGate.Hash,original?.Name);
+    [HarmonyPostfix,HarmonyPatch(typeof(Sprocket.Vehicles.VehicleComponent),nameof(Sprocket.Vehicles.VehicleComponent.RequestRebuild))]
+    private static void Rebuild(Sprocket.Vehicles.VehicleComponent __instance)
+    {
+        if(__instance?.TryCast<PlateStructure>() is { meshRefresh:true } plate)Modified(plate);
+    }
+    // Older builds only. Shared with OnAssignedMeshModified, so read only the instance.
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructure),nameof(PlateStructure.RequestMeshRefresh))]
     private static void Modified(PlateStructure __instance){if(__instance==null)return;Invalidate(__instance);PlateMeshAccess.Modified(__instance);}
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructureDesigner),nameof(PlateStructureDesigner.GetSelection))]

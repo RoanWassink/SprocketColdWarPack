@@ -78,9 +78,14 @@ try {
         Write-Output "PASS no $($rule.Key)."
     }
     if (Test-Path -LiteralPath (Join-Path $SourceDir 'PanelPlacement.cs')) { throw 'PanelPlacement.cs must be removed.' }
-    # Keep only the existing Expedition bridge reflection, whose target is explicit.
-    # No other reflective code, aliases or dynamic Kit lookup are allowed in consumer source.
+    # Allow only the reviewed Keybinds settings adapter and the explicit Expedition bridge.
     foreach ($file in $files) {
+        if ($file.FullName -eq (Join-Path $SourceDir 'ModSettingsBridge.cs')) {
+            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne '7D0363A37E113545A4D392160314FDF7E352AFD443E69405865F49C30A1C792C') {
+                throw 'Mod Settings bridge changed. Review its reflection targets before approving it.'
+            }
+            continue
+        }
         $code = Get-Content -LiteralPath $file.FullName -Raw
         if ($file.Name -eq 'OrdersHost.cs') {
             $code = $code -replace 'using System\.Reflection;', ''
@@ -90,10 +95,10 @@ try {
             $code = $code -replace 'expeditionHandoff\.Invoke\(null, new object\?\[\] \{ player!\.TryCast<IVehicleBehaviour>\(\), receivers \}\)', 'null'
         }
         if ($code -match '\b(?:System\s*\.\s*Reflection|BindingFlags|MethodInfo|FieldInfo|PropertyInfo|Activator|GetType|GetTypes|GetExportedTypes|GetAssemblies|GetAssembly|GetMethod|GetField|GetProperty|InvokeMember|Invoke)\b|"SprocketUiKit(?:\.|"|,)') {
-            throw "Reflection outside the existing explicit Expedition bridge is forbidden: $($file.FullName)."
+            throw "Unexpected reflection outside the reviewed bridges: $($file.FullName)."
         }
     }
-    Write-Output 'PASS no reflection on UI Kit; only the existing explicit Expedition bridge is allowed.'
+    Write-Output 'PASS no reflection on UI Kit. Only the reviewed Expedition and Mod Settings bridges are allowed.'
     Write-Output 'VERIFY PASSED'
     exit 0
 } catch {

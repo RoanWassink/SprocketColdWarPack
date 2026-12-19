@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
+    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)../../../gameref</GameDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/Contracts/TacticalContracts.cs" Link="Contracts/TacticalContracts.cs" />
@@ -15,8 +16,9 @@
     <Compile Include="../src/Bridges/BridgePolicies.cs" Link="Bridges/BridgePolicies.cs" Condition="Exists('../src/Bridges/BridgePolicies.cs')" />
   </ItemGroup>
   <ItemGroup>
-    <Reference Include="../../../gameref/BepInEx/core/Mono.Cecil.dll">
+    <Reference Include="$(GameDir)/BepInEx/core/Mono.Cecil.dll">
       <Private>true</Private>
     </Reference>
+    <RuntimeHostConfigurationOption Include="TacticalAI.GameDir" Value="$(GameDir)" />
   </ItemGroup>
 </Project>

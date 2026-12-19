@@ -50,8 +50,7 @@ The keys are set in the mod keybinds panel, as in the steps above.
 - The orders were checked in the game in one campaign-style battle only. There the map opened and a move order reached the tank. The game then froze when the first route was drawn. That was fixed in a later version.
 - A later check of 0.5.2 in a battle found that the map opens and that clicks arrive in the right place. Only one of nine right-clicks became an order. The other clicks were refused without any message. Version 0.5.3 adds the red cross and the text so you can see why an order is refused.
 - Not yet tested in the game: the quick-orders menu, the map redraw, halt, follow and attack, battles outside the campaign-style one, and 0.5.3 as a whole. The numbers in the menu are shared with some game actions (for example choosing ammunition), and that clash has not been checked either.
-- The pack was renamed recently and has not been tested in the game again since.
-- The mod only runs on the game version it was checked against (0.2.56.2). On another version it switches itself off and writes an error to the log. The game update of 18 November is not covered by 0.5.3, so the mod does not load there.
+- AI Orders 0.5.4 loaded in Sprocket 0.2.57.2 (Steam build 27481855) during an Expedition battle. Individual map commands still need further testing. The mod also recognises 0.2.56.2 and 0.2.56.3 and disables itself on unknown builds.
 
 ## Building
 

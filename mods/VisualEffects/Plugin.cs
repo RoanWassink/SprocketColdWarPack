@@ -113,7 +113,7 @@ public sealed class Plugin:BasePlugin
             {
                 inspector=new Harmony("sprocket.visualeffects.inspector");
                 inspector.Patch(LampInspector.Method(),postfix:new HarmonyMethod(typeof(LampInspector),nameof(LampInspector.AfterOnGUI)));
-                Log.LogInfo("Lamp inspector: postfix on VehicleObjectEditor.OnGUI (RVA 0x1F92E50 length 0x36D, unique) - "+reason);
+                Log.LogInfo("Lamp inspector: postfix on VehicleObjectEditor.OnGUI - "+reason);
             }
         }
         catch(Exception ex){inspector?.UnpatchSelf();inspector=null;Log.LogWarning("Lamp inspector section disabled: "+ex.Message);}
@@ -126,7 +126,7 @@ public sealed class Plugin:BasePlugin
             {
                 observer=new Harmony("sprocket.visualeffects.observer");
                 observer.Patch(HookGuard.Method(),postfix:new HarmonyMethod(typeof(Plugin),nameof(AfterSetup)));
-                Trace("Prepared observer Setup RVA 0x2104760 length 0xAF3 ("+reason+"); Author Nero.");
+                Trace("Prepared observer Setup ("+reason+"); Author Nero.");
             }
         }
         catch(Exception ex){observer?.UnpatchSelf();observer=null;Warn(ex);}
@@ -138,7 +138,7 @@ public sealed class Plugin:BasePlugin
             {
                 impacts=new Harmony("sprocket.visualeffects.impacts");
                 impacts.Patch(HookGuard.ImpactMethod(),postfix:new HarmonyMethod(typeof(Plugin),nameof(AfterImpact)));
-                Log.LogInfo("Impact overlay: postfix on ProjectileEffectConfig.PlayEffect (RVA 0x21015E0 length 0x2F3, unique) - "+reason);
+                Log.LogInfo("Impact overlay: postfix on ProjectileEffectConfig.PlayEffect - "+reason);
             }
         }
         catch(Exception ex){impacts?.UnpatchSelf();impacts=null;Log.LogWarning("Impact overlay disabled: "+ex.Message);}
@@ -150,7 +150,7 @@ public sealed class Plugin:BasePlugin
             {
                 detonate=new Harmony("sprocket.visualeffects.detonate");
                 detonate.Patch(HookGuard.DetonateMethod(),postfix:new HarmonyMethod(typeof(Plugin),nameof(AfterDetonate)));
-                Log.LogInfo("Cookoff overlay: postfix on Explosive.Detonate (RVA 0x208D7D0 length 0x81E, unique) - "+reason);
+                Log.LogInfo("Cookoff overlay: postfix on Explosive.Detonate - "+reason);
             }
         }
         catch(Exception ex){detonate?.UnpatchSelf();detonate=null;Log.LogWarning("Cookoff overlay disabled: "+ex.Message);}
@@ -205,10 +205,7 @@ public sealed class Plugin:BasePlugin
 
 internal static class HookGuard
 {
-    private static readonly string[] AuditedHashes={
-        "77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388",
-        "3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B"
-    };
+    internal readonly record struct Hooks(long OnGui,long Setup,long PlayEffect,long Detonate,int? OnGuiToken);
     private static readonly Lazy<string?> gameHash=new(()=>{
         try{
             using var stream=File.OpenRead(Path.Combine(Paths.GameRootPath,"GameAssembly.dll"));
@@ -216,41 +213,53 @@ internal static class HookGuard
             return Convert.ToHexString(sha.ComputeHash(stream));
         }catch{return null;}
     });
-    internal static bool IsAuditedGameHash(out string reason)
+    internal static bool TryGetHooks(out Hooks hooks,out string reason)
     {
-        var h=gameHash.Value;
-        if(h!=null&&AuditedHashes.Contains(h,StringComparer.OrdinalIgnoreCase)){reason="GameAssembly "+h[..8]+" matches audited build";return true;}
-        reason="GameAssembly hash differs from audited build";return false;
+        switch(gameHash.Value)
+        {
+            case "77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388":
+            case "3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B":
+                // Earlier builds checked OnGUI by signature and RVA only.
+                hooks=new(0x1F92E50,0x2104760,0x21015E0,0x208D7D0,null);
+                break;
+            case "3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3": // 0.2.57.2
+                hooks=new(0x1FA65A0,0x21191C0,0x2116040,0x20A2220,100663653);
+                break;
+            default:
+                hooks=default;reason="GameAssembly hash differs from audited build";return false;
+        }
+        reason="";return true;
     }
-    private static unsafe bool CheckNativeMethod(Type type,string fieldPrefix,int expectedToken,long expectedRva,out string reason)
+    internal static unsafe bool CheckNativeMethod(Type type,string fieldPrefix,int? expectedToken,long expectedRva,out string reason)
     {
         var fields=type.GetFields(BindingFlags.NonPublic|BindingFlags.Static).Where(f=>f.Name.StartsWith(fieldPrefix)).ToArray();
         if(fields.Length!=1){reason="Native pointer field missing/ambiguous";return false;}
         var info=(IntPtr)fields[0].GetValue(null)!;
+        if(info==IntPtr.Zero){reason="Native method info missing";return false;}
         var nativeInfo=Il2CppInterop.Runtime.Runtime.UnityVersionHandler.Wrap((Il2CppInterop.Runtime.Runtime.Il2CppMethodInfo*)info);
-        if(nativeInfo.Token!=expectedToken){reason="Native token differs";return false;}
+        if(expectedToken.HasValue&&nativeInfo.Token!=expectedToken.Value){reason="Native token differs";return false;}
         var native=nativeInfo.MethodPointer;
         using var process=Process.GetCurrentProcess();
         var module=process.Modules.Cast<ProcessModule>().Single(x=>string.Equals(x.ModuleName,"GameAssembly.dll",StringComparison.OrdinalIgnoreCase));
         if(native.ToInt64()-module.BaseAddress.ToInt64()!=expectedRva){reason="Native address differs from unique audited RVA";return false;}
-        reason="hash, exact signature and unique native RVA match";return true;
+        reason=$"hash, exact signature and unique native RVA 0x{expectedRva:X} match";return true;
     }
     internal static MethodInfo Method()=>typeof(MuzzleFlashEffect).GetMethod("Setup",new[]{typeof(CannonMuzzleFlashEffectInfo),typeof(Transform),typeof(Vector3),typeof(Quaternion),typeof(bool)})??throw new MissingMethodException("Setup signature changed");
     internal static MethodInfo ImpactMethod()=>typeof(ProjectileEffectConfig).GetMethod("PlayEffect",new[]{typeof(ProjectileEffectInfo)})??throw new MissingMethodException("PlayEffect signature changed");
     internal static MethodInfo DetonateMethod()=>typeof(Explosive).GetMethod("Detonate",Type.EmptyTypes)??throw new MissingMethodException("Detonate signature changed");
     internal static unsafe bool Compatible(out string reason)
     {
-        if(!IsAuditedGameHash(out reason))return false;
+        if(!TryGetHooks(out var hooks,out reason))return false;
         var m=Method();
-        if(m.ReturnType!=typeof(void)){reason="Setup return signature differs";return false;}
+        if(m.IsStatic||m.ReturnType!=typeof(void)){reason="Setup signature differs";return false;}
         if(System.Runtime.InteropServices.Marshal.SizeOf<CannonMuzzleFlashEffectInfo>()!=12||System.Runtime.InteropServices.Marshal.OffsetOf<CannonMuzzleFlashEffectInfo>(nameof(CannonMuzzleFlashEffectInfo.Calibre)).ToInt32()!=0){reason="Calibre layout differs";return false;}
-        return CheckNativeMethod(typeof(MuzzleFlashEffect),"NativeMethodInfoPtr_Setup_",100663384,0x2104760,out reason);
+        return CheckNativeMethod(typeof(MuzzleFlashEffect),"NativeMethodInfoPtr_Setup_",100663384,hooks.Setup,out reason);
     }
     internal static unsafe bool ImpactsCompatible(out string reason)
     {
-        if(!IsAuditedGameHash(out reason))return false;
+        if(!TryGetHooks(out var hooks,out reason))return false;
         var m=ImpactMethod();
-        if(m.ReturnType!=typeof(void)||m.GetParameters().Length!=1){reason="PlayEffect signature differs";return false;}
+        if(m.IsStatic||m.ReturnType!=typeof(void)||m.GetParameters().Length!=1){reason="PlayEffect signature differs";return false;}
         var ptr=Il2CppClassPointerStore<ProjectileEffectInfo>.NativeClassPtr;
         if(ptr==IntPtr.Zero){reason="ProjectileEffectInfo NativeClassPtr null";return false;}
         uint align=0;
@@ -260,13 +269,13 @@ internal static class HookGuard
             var f=typeof(ProjectileEffectInfo).GetField(fn,BindingFlags.NonPublic|BindingFlags.Static);
             if(f==null||((IntPtr)f.GetValue(null)!)==IntPtr.Zero){reason="ProjectileEffectInfo missing "+fn;return false;}
         }
-        return CheckNativeMethod(typeof(ProjectileEffectConfig),"NativeMethodInfoPtr_PlayEffect_",100663340,0x21015E0,out reason);
+        return CheckNativeMethod(typeof(ProjectileEffectConfig),"NativeMethodInfoPtr_PlayEffect_",100663340,hooks.PlayEffect,out reason);
     }
     internal static unsafe bool DetonateCompatible(out string reason)
     {
-        if(!IsAuditedGameHash(out reason))return false;
+        if(!TryGetHooks(out var hooks,out reason))return false;
         var m=DetonateMethod();
-        if(m.ReturnType!=typeof(void)||m.GetParameters().Length!=0){reason="Detonate signature differs";return false;}
-        return CheckNativeMethod(typeof(Explosive),"NativeMethodInfoPtr_Detonate_",100663305,0x208D7D0,out reason);
+        if(m.IsStatic||m.ReturnType!=typeof(void)||m.GetParameters().Length!=0){reason="Detonate signature differs";return false;}
+        return CheckNativeMethod(typeof(Explosive),"NativeMethodInfoPtr_Detonate_",100663305,hooks.Detonate,out reason);
     }
 }

@@ -9,6 +9,7 @@ internal static class KeyboardGuard
 {
     private static readonly SuspensionSet<InputAction> owned = new();
     private static readonly RescanThrottle throttle = new();
+    private static bool detailsOnly;
     private static readonly HashSet<nint> uiMaps = new();
     private static readonly Action<InputAction> disable = static action => action.Disable();
     private static readonly Action<InputAction> enable = static action => action.Enable();
@@ -17,7 +18,14 @@ internal static class KeyboardGuard
     {
         bool requested = InputFocusPolicy.Block(Kit.KeyboardFocus != null, Kit.Focus != null,
             Plugin.BlockKeysWhilePanelFocused?.Value ?? true, Plugin.SuspendGameKeys?.Value ?? true);
-        if (!requested)
+        bool onlyVehicleInfo = !requested && InputBlock.BlockDetailedInfo && Kit.CanSuspendVehicleInfo;
+        if (detailsOnly != onlyVehicleInfo)
+        {
+            // Release other actions immediately on blur and rescan immediately on focus.
+            Reset(reason);
+            detailsOnly = onlyVehicleInfo;
+        }
+        if (!requested && !detailsOnly)
         {
             throttle.Due(false, Time.unscaledTime);
             Restore(reason); // also repairs any orphaned set in this frame
@@ -38,9 +46,10 @@ internal static class KeyboardGuard
                 if (asset == null || (asset.hideFlags & HideFlags.DontSave) != 0) continue;
                 foreach (var map in asset.actionMaps)
                 {
-                    if (uiMaps.Contains(map.Pointer)) continue;
+                    if (uiMaps.Contains(map.Pointer) || (detailsOnly && map.name != "VehicleControls")) continue;
                     foreach (var action in map.actions)
-                        if (action.enabled) { owned.Suspend(action.Pointer, action, true, disable); disabled++; }
+                        if (action.enabled && (!detailsOnly || action.name == "ShowDetailedInfo"))
+                        { owned.Suspend(action.Pointer, action, true, disable); disabled++; }
                 }
             }
             if (Plugin.Detailed && disabled > 0)

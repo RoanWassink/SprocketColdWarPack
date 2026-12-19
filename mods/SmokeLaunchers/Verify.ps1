@@ -30,7 +30,11 @@ foreach($c in $checks) {
 }
 & (Join-Path $PSScriptRoot "AuditInterop.ps1") -GameDir $GameDir
 $baselineHash=(Get-FileHash (Join-Path $GameDir 'GameAssembly.dll')).Hash
-if($baselineHash -ne '18A9A15B5E5F11898ED4DC34FC3E2D4C12950C3B37AC1FA499E8B00592DEDD56') {
+$auditedHashes=@(
+ '18A9A15B5E5F11898ED4DC34FC3E2D4C12950C3B37AC1FA499E8B00592DEDD56'
+ '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3' # 0.2.57.2, all eight hook signatures and unique RVAs checked
+)
+if($baselineHash -notin $auditedHashes) {
  if(!$AllowNewGameBaseline) { throw 'Native game baseline changed; re-research required (or pass -AllowNewGameBaseline to continue with the signature checks only).' }
  "WARN native game baseline differs from the research baseline (GameAssembly SHA256 $baselineHash); continuing because -AllowNewGameBaseline was given. The signature/interop checks above and below still apply."
 }

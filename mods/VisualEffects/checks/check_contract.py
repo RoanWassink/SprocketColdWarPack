@@ -3,8 +3,7 @@
 Usage: py -I checks/check_contract.py [--game <Sprocket folder>] [--native-methods <all-native-methods.json>]
 
 --game            Sprocket folder, read only. Needed for the stock lamp part JSON and the stock mesh bundle hashes.
---native-methods  Optional dump of all native methods (RVA, Name, Length); when given, the unique-RVA/length check of
-                  VehicleObjectEditor.OnGUI (the inspector hook) runs, otherwise that one check is skipped.
+--native-methods  Optional dump of all native methods (RVA, Name, Length) to check all four hooks for this build.
 """
 from pathlib import Path
 import argparse, copy, hashlib, json, re, struct, sys, xml.etree.ElementTree as ET
@@ -109,16 +108,23 @@ for pattern in [r'\[HarmonyPatch', r'\.PatchAll\s*\(', r'HarmonyPrefix', r'Harmo
     check(count(mod, pattern) == 0, 'no other hook mechanism ' + pattern)
 if opts.native_methods:
     rows = json.loads(Path(opts.native_methods).read_text(encoding='utf-8-sig'))
+    game_hash = h(game / 'GameAssembly.dll').upper()
+    legacy = ('0x1F92E50', '0x2104760', '0x21015E0', '0x208D7D0')
+    rvas = {
+        '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388': legacy,
+        '3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B': legacy,
+        '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3': ('0x1FA65A0', '0x21191C0', '0x2116040', '0x20A2220'),
+    }[game_hash]
     expected_hooks = [
-        ('VehicleObjectEditor::OnGUI(Sprocket.UI.IGUILayout)', '0x1F92E50', '0x36D'),
-        ('MuzzleFlashEffect::Setup(Sprocket.WeaponFramework.CannonMuzzleFlashEffectInfo,UnityEngine.Transform,UnityEngine.Vector3,UnityEngine.Quaternion,System.Boolean)', '0x2104760', '0xAF3'),
-        ('ProjectileEffectConfig::PlayEffect(Sprocket.DamageModelling.ProjectileEffectInfo)', '0x21015E0', '0x2F3'),
-        ('Explosive::Detonate()', '0x208D7D0', '0x81E'),
+        ('System.Void Sprocket.VehicleDesigner.Modules.VehicleObjectEditor::OnGUI(Sprocket.UI.IGUILayout)', '0x36D'),
+        ('System.Void Sprocket.Vehicles.Fires.MuzzleFlashEffect::Setup(Sprocket.WeaponFramework.CannonMuzzleFlashEffectInfo,UnityEngine.Transform,UnityEngine.Vector3,UnityEngine.Quaternion,System.Boolean)', '0xAF3'),
+        ('System.Void Sprocket.Vehicles.Weapons.ProjectileEffectConfig::PlayEffect(Sprocket.DamageModelling.ProjectileEffectInfo)', '0x2F3'),
+        ('System.Void Sprocket.Vehicles.Explosive::Detonate()', '0x81E'),
     ]
-    for suffix, rva, length in expected_hooks:
-        same = [r for r in rows if r['RVA'] == rva]
-        target = [r for r in rows if r['Name'].endswith(suffix)]
-        check(len(target) == 1 and target[0]['Length'] == length and len(same) == 1, f'{suffix} RVA {rva} length {length}, unique (no ICF)')
+    for (name, length), rva in zip(expected_hooks, rvas):
+        same = [r for r in rows if int(r['RVA'], 16) == int(rva, 16)]
+        target = [r for r in rows if r['Name'] == name]
+        check(len(target) == 1 and target == same and target[0]['Length'] == length, f'{name} RVA {rva} length {length}, unique (no ICF)')
 else:
     print('SKIP RVA uniqueness checks (no --native-methods given)')
 

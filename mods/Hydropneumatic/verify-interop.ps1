@@ -51,12 +51,12 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'LayoutMemoryHooks.cs')) {
         "PASS: $count native layout properties have public getters/setters."
     } finally { $assembly.Dispose() }
 }
-$knownHashes = @(
-    '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388', # Sprocket 0.2.56.3 (buildid 26757044, ICF audited 2026-11-18)
-    '3E580828C723C17B' # prefix fallback not used; keep exact hashes only
-)
-if ($gameHash -ne '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388') { throw "Different game binary ($gameHash): recheck native arm/solver behaviour and ICF audit before installing." }
-"PASS: $($checks.Count) unambiguous Harmony signatures and audited game binary (0.2.56.3). The ref-struct arm hook from v0.1 is deliberately absent."
+$knownHashes = @{
+    '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388' = '0.2.56.3' # buildid 26757044, ICF audited 2026-11-18
+    '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3' = '0.2.57.2' # 18 unique hook RVAs, arm and solver checked 2026-12-19
+}
+if (!$knownHashes.ContainsKey($gameHash)) { throw "Different game binary ($gameHash): recheck native arm/solver behaviour and ICF audit before installing." }
+"PASS: $($checks.Count) unambiguous Harmony signatures and audited game binary ($($knownHashes[$gameHash])). The ref-struct arm hook from v0.1 is deliberately absent."
 if ($PrototypeDll) {
     $prototype = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Resolve-Path -LiteralPath $PrototypeDll).Path)
     try {

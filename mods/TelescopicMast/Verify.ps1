@@ -88,8 +88,11 @@ try {
  "PASS $($fields.Count) field accessors and ColliderType flags used by the 0.5.0 mount and cannon choice."
 } finally { foreach($a in $assemblies.Values){ $a.Dispose() } }
 $hash=(Get-FileHash -LiteralPath (Join-Path $GameDir 'GameAssembly.dll')).Hash
-# Steam build 26757044, reaudited 2026-11-18.
-if($hash -ne '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388') { throw "Game binary changed ($hash); recheck before installation." }
+# Steam builds 26757044 and 27481855 (0.2.57.2).
+if($hash -notin @(
+ '77FC601748991DC2101435C6B72C7A5A4B3DC3C68429B349C2EFEE711F6D5388',
+ '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3'
+)) { throw "Game binary changed ($hash); recheck before installation." }
 $part=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets/telescopicSightMastPart.json') -Raw | ConvertFrom-Json
 if($part.guid -ne 'e93f8788-e748-4bdf-bf91-dd236dc3f8aa' -or $part.components.Count -ne 1 -or !$part.transform.dynamic -or !$part.transform.scaling) { throw 'Invalid mast schema.' }
 if($part.transform.objects.Count -ne 1 -or $part.transform.objects[0].components[0].fileID -ne 'sprocketMastSleeve') { throw 'Sleeve needs its own component transform.' }
@@ -135,7 +138,7 @@ foreach($h in $hinge) { if($icons -notmatch [regex]::Escape('"'+$h[1]+'" => "'+$
 'PASS Hinge Mount non-damageable/selectable and icon hooks.'
 $source=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Plugin.cs')
 if($source -notmatch 'Config\.Bind\("Diagnostics", "DetailedLogging", false,') { throw 'Diagnostics.DetailedLogging must exist (default false).' }
-if($source -notmatch '"sprocket\.telescopicmast"' -or $source -notmatch 'BepInPlugin\(ModGuid, "Sprocket Telescopic Mast", "0.9.9"\)') { throw 'Mast GUID or version changed.' }
+if($source -notmatch '"sprocket\.telescopicmast"' -or $source -notmatch 'BepInPlugin\(ModGuid, "Sprocket Telescopic Mast", "0\.9\.10"\)') { throw 'Mast GUID or version changed.' }
 $dll=if([string]::IsNullOrWhiteSpace($DllPath)){Join-Path $PSScriptRoot 'bin/Release/net6.0/SprocketTelescopicMast.dll'}else{$DllPath}
 $a=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($dll)
 try {
@@ -196,7 +199,7 @@ try {
  'PASS v1.1 routes in the built DLL: per-part data on Save/Load, managed flow in SaveFlow, M4 one-shot off on designer/release, external ComponentIDs in the LoadData filter.'
  $plugin=$a.MainModule.Types | Where-Object FullName -eq 'SprocketTelescopicMast.Plugin'
  $info=@($plugin.CustomAttributes | Where-Object { $_.AttributeType.FullName -eq 'BepInEx.BepInPlugin' })
- if($info.Count -ne 1 -or $info[0].ConstructorArguments[0].Value -ne 'sprocket.telescopicmast' -or $info[0].ConstructorArguments[2].Value -ne '0.9.9') { throw 'Built DLL identity/version mismatch.' }
+ if($info.Count -ne 1 -or $info[0].ConstructorArguments[0].Value -ne 'sprocket.telescopicmast' -or $info[0].ConstructorArguments[2].Value -ne '0.9.10') { throw 'Built DLL identity/version mismatch.' }
  # IO-API.md §2: exact public facade signatures, checked in the built managed assembly.
  $api=$a.MainModule.Types | Where-Object FullName -eq 'SprocketTelescopicMast.Io.IoApi'
  if(!$api -or !$api.IsPublic -or !$api.IsAbstract -or !$api.IsSealed) { throw 'IoApi must be a public static class.' }

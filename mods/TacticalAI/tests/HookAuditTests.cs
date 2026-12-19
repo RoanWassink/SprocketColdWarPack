@@ -50,10 +50,11 @@ public static class HookAuditTests
             passed++;
         }
 
-        // 2. Verify ICF == 1 and non-trivial body length (>= 0x30 bytes) in dump 26757044.
-        string dumpPath = Path.GetFullPath(Path.Combine(repoRoot, "..", "..", "..", "..", "2026-11-18", "native-dump-26757044", "all-native-methods.json"));
+        // 2. Verify ICF == 1 and non-trivial body length (>= 0x30 bytes) in the selected build's dump.
+        string dumpPath = Environment.GetEnvironmentVariable("TACTICALAI_NATIVE_DUMP")
+            ?? Path.GetFullPath(Path.Combine(repoRoot, "..", "..", "out", "native.json"));
         if (!File.Exists(dumpPath))
-            throw new FileNotFoundException("Native methods dump 26757044 not found for ICF audit", dumpPath);
+            throw new FileNotFoundException("Native methods dump not found for ICF audit", dumpPath);
 
         string json = File.ReadAllText(dumpPath);
         if (json.Length > 0 && json[0] == '\uFEFF') json = json[1..];
@@ -92,8 +93,8 @@ public static class HookAuditTests
         {
             string needle = $"{typeToken}::{methodToken}(";
             var matches = entries.Where(e => e.Name.Contains(needle, StringComparison.Ordinal)).ToList();
-            if (matches.Count == 0)
-                throw new Exception($"Native dump 26757044 has no method matching {needle}");
+            if (matches.Count != 1)
+                throw new Exception($"Expected one native method matching {needle} in {dumpPath}, found {matches.Count}");
 
             foreach (var match in matches)
             {

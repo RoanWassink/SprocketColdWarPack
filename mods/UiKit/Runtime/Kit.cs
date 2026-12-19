@@ -556,6 +556,8 @@ internal static class Kit
     }
     internal static bool OwnsGameplayInput =>
         Context == UiContexts.Game && (Plugin.BlockGameplay?.Value ?? true) && !Keybinds.IsConfiguring && AnyBlockingPanel;
+    internal static bool CanSuspendVehicleInfo =>
+        !focusSuppressed && !shuttingDown && OwnsGameplayInput && Application.isFocused && !GamePaused();
 
     // ---------- Keyboard ----------
     private static void ProcessKeyboard()

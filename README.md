@@ -1,5 +1,14 @@
 # Sprocket Cold War Pack
 
+<!-- sp-compat {"hamish.sprocket": "0.2.57.2", "bepinex.bepinex": ">=6.0.0-be.785"} -->
+
+| Sprocket version | Download | If you also play Expedition |
+|---|---|---|
+| **0.2.57.2** (Steam build 27481855) | [Cold War Pack v1.5.2](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.2) | [Expedition v0.6.8](https://github.com/RoanWassink/SprocketExpedition/releases/tag/v0.6.8) |
+| **0.2.56.3** (Steam build 26757044) | [Cold War Pack v1.5.1](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.1) | [Expedition v0.6.7](https://github.com/RoanWassink/SprocketExpedition/releases/tag/v0.6.7) |
+
+Use the matching pair if you install both mods. They share AI Orders, UI Kit and Keybinds. Installing an older ZIP last can overwrite the updated files.
+
 ![Sprocket Cold War Pack](docs/img/cover.jpg)
 
 > **Important:** Can't guarantee compatibility with other mods. No user support given if you don't read the instructions!
@@ -10,7 +19,7 @@ The mods work on their own, but they are made to be installed together as one pa
 
 ![Armour cassettes (ERA) you can place on a tank](docs/img/era-cassettes.png)
 
-> Every mod was tested in the game. Each mod has its own page (in the `mods` folder) with what it does and how to use it. If something does not work, please open an issue, tell me what you were doing, and attach the file `BepInEx\LogOutput.log`.
+> Each mod has its own page in the `mods` folder. If something does not work, please open an issue with your game version, pack version, what you were doing and a copy of `BepInEx\LogOutput.log` with personal information removed.
 
 ## What is in the pack
 
@@ -164,7 +173,7 @@ Some mods need others to work: Thermal Sight, Hydropneumatic, Smoke Launchers, T
 ## How to install
 
 1. **Install the mod loader.** The pack runs on BepInEx 6. Use the **Sprocket Mod Loader** by Hans21223, which installs the right BepInEx version with a fix for Sprocket: <https://github.com/Hans21223/Sprocket-Mod-Loader>. The "Easy install" with the Mod Manager is the simplest way. It is a separate project and not part of this pack. Start the game once afterwards, so it can set itself up. The first start takes a while.
-2. **Install the pack.** Download `SprocketColdWarPack-v1.5.1.zip` from the [Releases](../../releases) page and extract it into the Sprocket game folder (the folder with `Sprocket.exe`). Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
+2. **Install the pack.** Close the game and back up your edited settings in `BepInEx\config`. For Sprocket 0.2.57.2, download `SprocketColdWarPack-v1.5.2.zip` from [Releases](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.2) and extract it into the folder with `Sprocket.exe`. Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
 3. **Start the game.** Settings are in the folder `BepInEx\config`. They are created at the first start. The mods that need keys do not choose them for you: set your own in the game's Settings screen, under Controls.
 
 To remove a mod, delete its `SprocketXxx` folder in `BepInEx\plugins`. If you update by extracting a newer zip over an older one, your edited settings files are overwritten, so keep a copy.

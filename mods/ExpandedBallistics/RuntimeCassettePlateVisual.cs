@@ -156,7 +156,14 @@ internal static class RuntimeCassettePlateVisual
     }
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructure),nameof(PlateStructure.Build))]
     private static void Built(PlateStructure __instance){Enqueue(__instance,true);RuntimeLayerFaces.Weigh(__instance);} // 0.22.61: weight of a plate in layers
-    // ICF: shared with OnAssignedMeshModified; no argument registers may be read.
+    [HarmonyPrepare]
+    private static bool Prepare(System.Reflection.MethodBase? original)=>GameBuildGate.PrepareMeshHook(GameBuildGate.Hash,original?.Name);
+    [HarmonyPostfix,HarmonyPatch(typeof(Sprocket.Vehicles.VehicleComponent),nameof(Sprocket.Vehicles.VehicleComponent.RequestRebuild))]
+    private static void Rebuild(Sprocket.Vehicles.VehicleComponent __instance)
+    {
+        if(__instance?.TryCast<PlateStructure>() is { meshRefresh:true } plate)Modified(plate);
+    }
+    // Older builds only. Shared with OnAssignedMeshModified, so read only the instance.
     [HarmonyPostfix,HarmonyPatch(typeof(PlateStructure),nameof(PlateStructure.RequestMeshRefresh))]
     private static void Modified(PlateStructure __instance){if(__instance==null)return;Enqueue(__instance,true);}
     [HarmonyPostfix,HarmonyPatch(typeof(VehicleEditor),nameof(VehicleEditor.ApplyOverlay))]

@@ -18,27 +18,32 @@ Add-Type -Path (Join-Path $GameDir 'BepInEx/core/Mono.Cecil.dll')
 Add-Type -Path (Join-Path $GameDir 'BepInEx/core/SemanticVersioning.dll')
 $Guid='sprocket.uikit'; $Version='0.1.13'; $KeybindsGuid='sprocket.keybinds'
 
-# 1. Game binary (Sprocket 0.2.56.2)
+# 1. Game binaries with reviewed hooks
 $hash=(Get-FileHash -LiteralPath $GameBinary).Hash
-if($hash -ne '3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B') { throw "Game binary changed ($hash); recheck hooks before installation." }
-'PASS game binary is Sprocket 0.2.56.2.'
+$builds=@{
+ '3E58082804D97CF32FFD400E7427E767EF9576D23DB71B2BE96FBB7F825FC17B'='0.2.56.2'
+ '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3'='0.2.57.2'
+}
+if(!$builds.ContainsKey($hash)) { throw "Game binary changed ($hash); recheck hooks before installation." }
+"PASS game binary is Sprocket $($builds[$hash])."
 
 # 2. Hook targets: assembly, type, method, exact parameter types; return type for the input block.
 $checks=@(
- @('Sprocket.Inputs','Sprocket.Inputsystem.Inputs','Update','',''),
+ @('Sprocket.Inputs','Sprocket.Inputsystem.Inputs','Update','','System.Void'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','Fire','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','Scope','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','LockAim','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','CommandTeam','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','CommandTarget','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','CancelOrder','Sprocket.Controls.InputState','System.Boolean'),
- @('Sprocket.VehicleController','Sprocket.VehicleControl.VehicleInputSystemInputs','ShowDetailedInfo','Sprocket.Controls.InputState','System.Boolean'),
  @('Sprocket.CameraControl','Sprocket.OrbitalMovementController','ProcessInputs','System.Single,Sprocket.CameraInputProccessingFlags','Sprocket.CameraInputProccessingFlags'),
  @('Sprocket.CameraControl','Sprocket.ScopeCameraController','ProcessInputs','System.Single,Sprocket.CameraInputProccessingFlags','Sprocket.CameraInputProccessingFlags'),
  @('Sprocket.Pausing','Sprocket.GameTime','RequestPause','Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray`1<Sprocket.PauseMenuOption>','System.Void')
 )
 # Members read or written (not hooked): assembly, type, method, parameter types.
 $members=@(
+ @('Unity.InputSystem','UnityEngine.InputSystem.InputActionMap','get_name',''),
+ @('Unity.InputSystem','UnityEngine.InputSystem.InputAction','get_name',''),
  @('Sprocket.Inputs','Sprocket.Inputsystem.Inputs','set_pointerOverGUI','System.Boolean'),
  @('Sprocket.Inputs','Sprocket.Inputsystem.Inputs','get_pointer0',''),
  @('Sprocket.Inputs','Sprocket.Inputsystem.Inputs','set_pointer0','Sprocket.Inputsystem.ButtonInfo'),
@@ -269,8 +274,11 @@ foreach($b in $baselines) {
 # 5. Source and packaging rules
 # Hooks.cs is pinned by hash: any change to the Harmony hooks must be a deliberate, reviewed edit (then update the hash here).
 $hooks=Join-Path $PSScriptRoot 'Runtime/Hooks.cs'
-$hooksHash='D0400905EE3C56A0A7C68C31740D7755E6890F3123E2A467A3E029B3CAA03A8A'
-if((Get-FileHash -LiteralPath $hooks).Hash -ne $hooksHash) { throw 'Hooks.cs changed: review the Harmony hooks, then update the pinned hash in Verify.ps1.' }
+$hooksHashes=@(
+ '632E6A2772CD93A52B9B7038A501B70DF6364E1501083809023AF21B7B15651E' # LF
+ 'E0F45C3F64FCC5A5DA699334E50D1F22C7424F6CC2D57A85921E9A7B9FACB4BC' # CRLF
+)
+if((Get-FileHash -LiteralPath $hooks).Hash -notin $hooksHashes) { throw 'Hooks.cs changed: review the Harmony hooks, then update the pinned hashes in Verify.ps1.' }
 'PASS Hooks.cs matches the pinned hash (no changed hooks).'
 $kitSource=Get-Content -Raw (Join-Path $PSScriptRoot 'Runtime/Kit.cs')
 $start=$kitSource.IndexOf('    private static void ProcessKeyboard()')
