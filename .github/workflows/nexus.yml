@@ -10,6 +10,10 @@ on:
         description: Upload the latest stable release after validation
         required: true
         default: false
+      summary:
+        description: Optional replacement for the short Nexus summary. Leave blank to preserve it.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -148,6 +152,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           GAME: ${{ steps.release.outputs.game }}
           FILENAME: ${{ steps.release.outputs.filename }}
+          SUMMARY: ${{ inputs.summary }}
           PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
         run: |
           import html, json, os, re, time, urllib.request
@@ -195,11 +200,19 @@ jobs:
           print("Nexus file", current["game_scoped_id"], current["security_scan_status"], current["size_in_bytes"], "bytes")
           if current["size_in_bytes"] != os.path.getsize(filename) or current["security_scan_status"] == "quarantined":
               raise SystemExit("Check the uploaded file on Nexus")
+          patch = {}
           if before != after:
+              patch["description"] = after
+          summary = os.environ.get("SUMMARY", "").strip()
+          if summary:
+              if len(summary) > 350 or len(summary.splitlines()) != 1:
+                  raise SystemExit("Use a single-line Nexus summary of at most 350 characters")
+              patch["summary"] = summary
+          if patch:
               state = nexus(endpoint)
               if state["version"] != version or state["description"] != page["description"]:
                   raise SystemExit("Page changed during the run. Check the version and retry.")
-              nexus(endpoint, {"description": after})
+              nexus(endpoint, patch)
               for _ in range(5):
                   time.sleep(2)
                   if plain(nexus(endpoint)["description"]) == after:
