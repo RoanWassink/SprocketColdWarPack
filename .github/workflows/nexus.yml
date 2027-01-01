@@ -201,6 +201,20 @@ jobs:
                       f"[img]{images}/apfsds-flight.png[/img]\n"
                       f"[i]The APFSDS dart continues downrange. [url={images}/apds-sabot.png]"
                       "Compare it with an APDS round shedding its sabot.[/url][/i]\n\n" + anchor))
+              gallery = "https://raw.githubusercontent.com/RoanWassink/SprocketColdWarPack/cb5fc64c570e0fff0d66ffdbd0bc8c512cc3acb7/docs/img/v160"
+              guide = "https://github.com/RoanWassink/SprocketColdWarPack/blob/main/docs/v1.6.0.md"
+              if guide not in after:
+                  replace(re.escape(section), (
+                      "[size=4][b]Smoke launchers[/b][/size]\n"
+                      f"[img]{gallery}/smoke-bank.jpg[/img]\n"
+                      "[i]Two rows of four tubes on a Challenger 1 Mk3. Right-click a bank to set its angles, firing order and delays.[/i]\n\n"
+                      f"[img]{gallery}/smoke-cover.jpg[/img]\n"
+                      "[i]The same tank from the other side of the smoke screen.[/i]\n\n"
+                      f"[b][url={guide}]See all 28 pictures in the illustrated guide[/url][/b]\n"
+                      f"[url={guide}#design-a-dart]Dart editor[/url]  |  [url={guide}#shape-the-armour]Composite armour[/url]  |  "
+                      f"[url={guide}#set-up-a-firing-range]Firing range[/url]  |  [url={guide}#look-inside-the-loader]Autoloaders[/url]  |  "
+                      f"[url={guide}#choose-your-starting-zoom]Sights[/url]  |  [url={guide}#watch-the-launch]Guns and missiles[/url]  |  "
+                      f"[url={guide}#read-the-impact]Impacts[/url]\n\n[line]\n" + section))
           # Keep the optional tank pack and all other installation instructions intact.
           title = "[size=4][b]" + heading + "[/b][/size]"
           replace(re.escape(title) + r"(?:\n\[b\]Game version\[/b\] Sprocket [0-9.]+)?",
