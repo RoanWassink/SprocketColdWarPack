@@ -3,6 +3,10 @@ $ErrorActionPreference='Stop'
 if(!$KeybindsDll) { $KeybindsDll=Join-Path $GameDir 'BepInEx/plugins/SprocketKeybinds/SprocketKeybinds.dll' }
 Add-Type -Path (Join-Path $GameDir 'BepInEx/core/Mono.Cecil.dll')
 $checks=@(
+ @('Sprocket.VehicleDesigner','Sprocket.VehicleDesigner.Operations.Place.PlaceOperation','ApplyFreePlaceOperation','Sprocket.Placements.Placement,Sprocket.Placements.Placement,System.Boolean,UnityEngine.Ray'),
+ @('Sprocket.VehicleDesigner','Sprocket.Placements.PlacementInfo','ApplyMirror',''),
+ @('Sprocket.VehicleDesigner','Sprocket.VehicleDesigner.Modules.VehicleObjectEditor','OnGUI','Sprocket.UI.IGUILayout'),
+ @('Sprocket.Vehicles.AI','Sprocket.ArtificialIntelligence.CommanderAI','SlowTick','System.Single'),
  @('Sprocket.GameControl','Sprocket.GameControl.GameController','SceneUpdate',''),
  @('Sprocket.VehiclePartImporting','Sprocket.PartImporting.PartDefinitionCardFactory','CreateCard','Sprocket.PartImporting.PartDefinition'),
  @('Sprocket.Core','Sprocket.GameIcons','GetOrDefault','System.String'),
@@ -32,7 +36,7 @@ foreach($c in $checks) {
 $baselineHash=(Get-FileHash (Join-Path $GameDir 'GameAssembly.dll')).Hash
 $auditedHashes=@(
  '18A9A15B5E5F11898ED4DC34FC3E2D4C12950C3B37AC1FA499E8B00592DEDD56'
- '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3' # 0.2.57.2, all eight hook signatures and unique RVAs checked
+ '3715839904BBC520C11F1BEB9DCFEDF06CC50ADAA7F5D1D005C21855F462D0F3' # 0.2.57.2, original eight hook signatures and unique RVAs checked
 )
 if($baselineHash -notin $auditedHashes) {
  if(!$AllowNewGameBaseline) { throw 'Native game baseline changed; re-research required (or pass -AllowNewGameBaseline to continue with the signature checks only).' }
@@ -40,7 +44,7 @@ if($baselineHash -notin $auditedHashes) {
 }
 $api=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($KeybindsDll)
 try {
- if($api.Name.Version -lt [Version]'0.1.5.0' -or $api.Name.Version -ge [Version]'0.2.4.0') { throw 'Unsupported build reference API version' }
+ if($api.Name.Version -lt [Version]'0.1.5.0' -or $api.Name.Version -ge [Version]'0.2.5.0') { throw 'Unsupported build reference API version' }
  $type=$api.MainModule.Types | Where-Object FullName -EQ 'SprocketKeybinds.Keybinds'
  $button=@($type.Methods | Where-Object Name -EQ 'RegisterButton')
  if($button.Count -ne 1 -or $button[0].Parameters.Count -ne 6 -or !$button[0].Parameters[5].IsOptional) { throw 'Button contract changed' }
@@ -50,11 +54,11 @@ try {
 $dll=Join-Path $PSScriptRoot 'bin/Release/net6.0/SprocketSmokeLaunchers.dll'
 $built=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($dll)
 try {
- if($built.Name.Version -ne [Version]'0.2.5.0') { throw 'Unexpected consumer version' }
+ if($built.Name.Version -ne [Version]'0.3.0.0') { throw 'Unexpected consumer version' }
  if($built.MainModule.AssemblyReferences | Where-Object Name -EQ 'UnityEngine.InputSystem') { throw 'Consumer must not reference direct keyboard polling' }
  $plugin=$built.MainModule.Types | Where-Object FullName -EQ 'SprocketSmokeLaunchers.Plugin'
  $dep=@($plugin.CustomAttributes | Where-Object { $_.AttributeType.FullName -eq 'BepInEx.BepInDependency' })
- if($dep.Count -ne 1 -or $dep[0].ConstructorArguments[0].Value -ne 'sprocket.keybinds' -or $dep[0].ConstructorArguments[1].Value -ne '>=0.1.5 <0.2.4') { throw 'Missing precise shared API dependency' }
+ if($dep.Count -ne 1 -or $dep[0].ConstructorArguments[0].Value -ne 'sprocket.keybinds' -or $dep[0].ConstructorArguments[1].Value -ne '>=0.1.5 <0.2.5') { throw 'Missing precise shared API dependency' }
  foreach($type in $built.MainModule.Types) { foreach($method in $type.Methods) {
   foreach($attributeTask in $method.CustomAttributes | Where-Object { $_.AttributeType.FullName -eq 'HarmonyLib.HarmonyPatch' }) {
    if($attributeTask.ConstructorArguments.Count -ge 2) {
@@ -74,6 +78,10 @@ if($part.components.Count -ne 1 -or $part.components[0].fileID -ne 'smokeLaunche
 $nativePart=Get-Content (Join-Path $GameDir 'Sprocket_Data/StreamingAssets/Parts/germanSmokeLauncherPart.json') -Raw | ConvertFrom-Json
 if($part.components[0].info.meshGuid -ne $nativePart.components[0].info.meshGuid -or $part.components[0].info.materialGuids[0] -ne $nativePart.components[0].info.materialGuids[0] -or 'crewEquipment' -notin $part.tags) { throw 'Native tri resource/category mismatch' }
 foreach($propertyTask in $nativePart.transform.PSObject.Properties) {
+ if($propertyTask.Name -eq 'placementMode') {
+  if($part.transform.placementMode -cne 'upFaceNormal') { throw 'Launcher base must follow the surface under the cursor' }
+  continue
+ }
  $ownValueTask=$part.transform.($propertyTask.Name) | ConvertTo-Json -Depth 10 -Compress
  $nativeValueTask=$propertyTask.Value | ConvertTo-Json -Depth 10 -Compress
  if($ownValueTask -ne $nativeValueTask) { throw "Native transform differs: $($propertyTask.Name)" }
@@ -82,10 +90,11 @@ foreach($fieldTask in @('scaling','flipping','selectable','placementSurface','da
  if($part.components[0].info.($fieldTask) -ne $nativePart.components[0].info.($fieldTask)) { throw "Native model field differs: $fieldTask" }
 }
 $pluginSourceTask=Get-Content (Join-Path $PSScriptRoot 'Plugin.cs') -Raw
-if($pluginSourceTask -match 'model.MarkDynamic\(') { throw 'Own forced dynamic override remains' }
+if($pluginSourceTask -notmatch 'ApplyMesh\(prepared\)' -or $pluginSourceTask -notmatch 'if\(!DateAllowed\(bank\)\) continue;') { throw 'Missing procedural mesh or vehicle date check' }
+if($pluginSourceTask -notmatch 'ModSettingsBridge.Register\(') { throw 'Missing shared settings' }
 if($pluginSourceTask -notmatch 'LaunchVolume",.6f' -or $pluginSourceTask -match 'SoundVolume.Value\s*=') { throw 'Existing volume setting migration introduced' }
-'PASS all native transform properties/model placement flags match standard tri; no dynamic override or volume config migration.'
-'PASS native tri mesh/material reuse and Crew Equipment category.' 
+'PASS surface-normal placement, procedural mesh setup, vehicle date check and existing volume setting.'
+'PASS native resource identifiers and Crew Equipment category.'
 $collisions=Get-ChildItem (Join-Path $GameDir 'Sprocket_Data/StreamingAssets/Parts') -Filter '*.json' | Where-Object Name -NE 'smokeLauncherBankPart.json' | Select-String -SimpleMatch $part.guid
 if($collisions) { throw 'Native part GUID collision' }
 $xml=[xml](Get-Content (Join-Path $PSScriptRoot 'assets/smokeLauncherBank.xml') -Raw)

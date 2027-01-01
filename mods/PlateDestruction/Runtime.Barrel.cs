@@ -15,6 +15,7 @@ public sealed partial class Runtime
         internal int CannonVuid;
         internal CannonBarrelSegment Segment=null!;
         internal int SegmentVuid;
+        internal bool Severed;
         internal MeshFilter Filter=null!;
         internal Renderer? Rend;
         internal double WallThicknessMm=25.0;
@@ -302,10 +303,14 @@ public sealed partial class Runtime
         float sc=MeanScale(be.Filter.transform);
         double maxDepthLocal=Math.Min(0.08,Plugin.Instance.MaxDepthMm.Value/1000.0)/sc;
         var sm=MeshOps.FromUnityMesh(cur,null,null,maxDepthLocal,null);
+        // Keep the original inward vectors through subdivision and later dents.
+        // The rim and the inside face must meet at the same displaced vertices.
+        double wall=Math.Min(be.OuterRadiusM*0.85,be.WallThicknessMm/1000)/sc;
+        sm.ThickVec=sm.Normals.ConvertAll(n=>VM.Mul(VM.Norm(n,default),-wall));
         var work=MeshOps.Clone(cur,"PD_barrel_"+cur.name);
         var tg=new DentTarget
         {
-            Name="barrel",Filter=be.Filter,Rend=be.Rend,Original=cur,Base=cur,Work=work,Mesh=sm,
+            Name="barrel",BarrelShell=true,Filter=be.Filter,Rend=be.Rend,Original=cur,Base=cur,Work=work,Mesh=sm,
             Scale=sc,ThicknessMm=be.WallThicknessMm
         };
         be.Filter.sharedMesh=work;
@@ -403,7 +408,7 @@ public sealed partial class Runtime
         }
     }
 
-    private void HandleBarrelBlast(BlastEvent e,double cal)
+    private void HandleBarrelBlast(BlastEvent e,double cal,double effBase,double moduleScale)
     {
         var p=Plugin.Instance;
         if(!p.BarrelDamageEnabled.Value||!p.BreakEnabled.Value)return;
@@ -419,6 +424,7 @@ public sealed partial class Runtime
         double vehicleCutoffSq=(barrelReach+45.0)*(barrelReach+45.0);
         double contactBreachMm=BlastBreachMath.EffectiveBreachMm(e.Kind,cal,e.EbHasData,e.EbBreachMm,p.BreachMmAt100.Value)*destrScale;
 
+        int severed=0;
         foreach(var t in tracked.Values)
         {
             if(t.Barrels.Count==0)continue;
@@ -458,7 +464,15 @@ public sealed partial class Runtime
                 {
                     var tg=EnsureBarrelTarget(t,be);if(tg==null)continue;
                     double rHole=BlastBreachMath.BreachHoleRadiusM(capMm,be.WallThicknessMm,cal,Math.Min(p.BlastHoleMaxRadiusM.Value,Math.Max(0.22,be.OuterRadiusM*1.8)),tntEq,destrFactor);
-                    PunchBarrelHole(t,be,tg,center,faceNorm,pushDirL,(int)Math.Round(cal),0,isBlast:true,blastHoleRadiusM:rHole);
+                    rHole=Math.Min(rHole,CannonMountMath.GashRadius(be.OuterRadiusM,actualDistM));
+                    double cut=PunchBarrelHole(t,be,tg,center,faceNorm,pushDirL,(int)Math.Round(cal),0,isBlast:true,blastHoleRadiusM:rHole);
+                    if(cut<=0&&p.DentEnabled.Value)
+                        DentBarrel(t,be,tg,center,faceNorm,pushDirL,(int)Math.Round(cal),0,DentStyle.Blast,true,Math.Min(15,be.WallThicknessMm*0.4),rHole);
+                    if(cut>0&&p.CannonDetachEnabled.Value&&severed<CannonMountMath.MaxCannonsPerBlast)
+                    {
+                        double dmg=CannonMountMath.CannonBlastDamage(effBase,cal,actualDistM,p.BlastRadiusPer100mm.Value,p.MinCalibreMm.Value,moduleScale);
+                        if(TrySeverBarrel(t,be,e.Pos,actualDistM,cut,dmg))severed++;
+                    }
                 }
                 else if(p.DentEnabled.Value)
                 {
@@ -474,7 +488,7 @@ public sealed partial class Runtime
         }
     }
 
-    private void PunchBarrelHole(Tracked t,BarrelEntry be,DentTarget tg,V3 center,V3 faceNormal,V3 shotDirL,int cal,double energyMJ,bool isBlast,double blastHoleRadiusM)
+    private double PunchBarrelHole(Tracked t,BarrelEntry be,DentTarget tg,V3 center,V3 faceNormal,V3 shotDirL,int cal,double energyMJ,bool isBlast,double blastHoleRadiusM)
     {
         var sw=Stopwatch.StartNew();
         var p=Plugin.Instance;
@@ -483,21 +497,24 @@ public sealed partial class Runtime
 
         double maxBarrelR=Math.Max(0.055,be.OuterRadiusM*0.92);
         double rHoleM=isBlast
-            ?Math.Clamp(blastHoleRadiusM,0.025,maxBarrelR)
+            ?Math.Min(blastHoleRadiusM,maxBarrelR)
             :Math.Min(maxBarrelR,PenetrationHoleMath.ComputeHoleRadiusM(cal,energyMJ,be.WallThicknessMm,isExit:false,scale:p.PenetrationHoleScale.Value));
         double rHoleLocal=rHoleM/sc;
 
         // Measure full cylinder chord along shotDirL so kinetic shots punch clean through both sides of the barrel tube.
         double channelFrontM=Math.Max(0.18,be.OuterRadiusM*2.4+0.06);
-        if(tg.Accel.RayFarthest(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,VM.Add(center,VM.Mul(shotDirL,0.003/sc)),shotDirL,0.65/sc,null,out double chord,out _))
+        if(isBlast)shotDirL=VM.Norm(DentMath.Orient(faceNormal,shotDirL),shotDirL);
+        else if(tg.Accel.RayFarthest(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,VM.Add(center,VM.Mul(shotDirL,0.003/sc)),shotDirL,0.65/sc,null,out double chord,out _))
             channelFrontM=Math.Clamp(chord*sc+0.05,0.08,0.55);
-        double backLocal=0.05/sc;
-        double frontLocal=(isBlast?Math.Min(channelFrontM,be.OuterRadiusM*1.45+0.05):channelFrontM)/sc;
+        double frontLocal=(isBlast?CannonMountMath.GashDepth(be.OuterRadiusM,be.WallThicknessMm/1000):channelFrontM)/sc;
 
+        // Grazing hits can reverse the chosen normal. Use the same short reach on
+        // either side of the nearest surface so the cut still meets the curved wall.
+        double backLocal=isBlast?frontLocal:0.05/sc;
         double coreEdgeLocal=PenetrationHoleMath.ComputeSubdivCoreEdgeM(rHoleLocal,p.SubdivCoreEdgeM.Value/sc);
         double outerEdgeLocal=Math.Max(coreEdgeLocal*2.0,Math.Min(0.045/sc,rHoleLocal*1.6));
-        double raggedAmp=isBlast?0.22:0.06;
-        double curlDepthLocal=(isBlast?Math.Min(0.025,rHoleM*0.42):0.0)/sc;
+        double raggedAmp=isBlast?0.10:0.06;
+        double curlDepthLocal=(isBlast?Math.Min(0.009,rHoleM*0.16):0.0)/sc;
         double curlWidthLocal=Math.Min(0.060,rHoleM*1.35)/sc;
         var blastLocal=VM.Sub(center,VM.Mul(shotDirL,0.18/sc));
 
@@ -507,7 +524,7 @@ public sealed partial class Runtime
         Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
         if(p.SubdivEnabled.Value)
         {
-            double rSub=rHoleLocal*1.90+curlWidthLocal*0.5;
+            double rSub=rHoleLocal*(isBlast?1.20:1.90)+curlWidthLocal*0.5;
             var midCenter=VM.Add(center,VM.Mul(shotDirL,(frontLocal-backLocal)*0.5));
             double halfLen=(frontLocal+backLocal)*0.5+0.03/sc;
             int passes=sm.Basis.Count<1200?9:8;
@@ -518,26 +535,16 @@ public sealed partial class Runtime
         int punched=HolePunch.PunchChannel(sm,center,shotDirL,rHoleLocal,backLocal,frontLocal,raggedAmp,PlateSide.Whole,holeId,tg.AppliedBroken,seed,out int remTris,out int totTris);
         if(punched==0)
             punched=HolePunch.PunchChannel(sm,center,shotDirL,rHoleLocal*1.32,backLocal,frontLocal,0.0,PlateSide.Whole,holeId,tg.AppliedBroken,seed,out remTris,out totTris);
-        if(punched==0)return;
+        if(punched==0)
+        {
+            DLine($"[BARREL] no new cut cal={cal}mm blast={isBlast} R={rHoleM:0.000}m");
+            return 0;
+        }
 
         tg.AppliedBroken.Add(holeId);
-        tg.ChannelHoleIds.Add(holeId);
-        double wallLocal=Math.Clamp(be.WallThicknessMm/1000.0,0.005,0.08)/sc;
-        var outN=DentMath.Orient(faceNormal,shotDirL);
-        tg.ChannelTunnels.Add(new ChannelTunnelSpec(center,VM.Add(center,VM.Mul(shotDirL,wallLocal)),shotDirL,outN,outN,rHoleLocal,raggedAmp,seed));
-        if(!isBlast&&channelFrontM>be.WallThicknessMm/1000.0*2.2+0.02)
-        {
-            double farDistLocal=(channelFrontM-0.05)/sc;
-            if(farDistLocal>wallLocal*1.5)
-            {
-                var farOuter=VM.Add(center,VM.Mul(shotDirL,farDistLocal));
-                var farInner=VM.Sub(farOuter,VM.Mul(shotDirL,wallLocal));
-                tg.ChannelTunnels.Add(new ChannelTunnelSpec(farInner,farOuter,shotDirL,outN,outN,rHoleLocal,raggedAmp,seed));
-            }
-        }
         sm.Alive=new List<bool>(CellMask.AliveVertices(sm.FlatBasis.Length,sm.FlatTris,sm.FlatTriCell!,c=>tg.AppliedBroken.Contains(c)));
         var movedVerts=new List<int>(64);
-        HolePunch.SnapBoundaryToCircle(sm,center,shotDirL,rHoleLocal,raggedAmp,holeId,tg.AppliedBroken,seed,Math.Max(rHoleLocal*0.65,coreEdgeLocal*1.6),movedVerts);
+        if(!isBlast)HolePunch.SnapBoundaryToCircle(sm,center,shotDirL,rHoleLocal,raggedAmp,holeId,tg.AppliedBroken,seed,Math.Max(rHoleLocal*0.65,coreEdgeLocal*1.6),movedVerts);
         if(curlDepthLocal>0&&curlWidthLocal>0)
             TearCurl.Apply(sm,new HashSet<int>{holeId},c=>tg.AppliedBroken.Contains(c),blastLocal,curlDepthLocal,curlWidthLocal,be.WallThicknessMm/1000.0,sm.MaxDepthM,seed,movedVerts);
         if(movedVerts.Count>0)
@@ -556,7 +563,8 @@ public sealed partial class Runtime
         }
 
         sw.Stop();
-        Plugin.Info($"[BARREL] {(isBlast?"blast":"kinetic")} hole: cal={cal}mm{(isBlast?"":$" E={energyMJ:0.00}MJ")} R={rHoleM:0.000}m wall={be.WallThicknessMm:0.0}mm punched={punched} tris rem={remTris}/{totTris} ms={sw.Elapsed.TotalMilliseconds:0.0}");
+        Plugin.Info($"[BARREL] {(isBlast?"blast":"kinetic")} hole: cal={cal}mm{(isBlast?"":$" E={energyMJ:0.00}MJ")} R={rHoleM:0.000}m wall={be.WallThicknessMm:0.0}mm rim={tg.HasRimCaps} punched={punched} tris rem={remTris}/{totTris} ms={sw.Elapsed.TotalMilliseconds:0.0}");
+        return rHoleM;
     }
 
     private void DentBarrel(Tracked t,BarrelEntry be,DentTarget tg,V3 center,V3 faceNormal,V3 shotDirL,int cal,double energyMJ,DentStyle style,bool isBlast,double blastDepthMm,double blastRadiusM)
@@ -574,14 +582,15 @@ public sealed partial class Runtime
         double depthLocal=depthMm/1000.0/sc;
         double thickLocal=be.WallThicknessMm/1000.0/sc;
         uint seed=unchecked((uint)(be.SegmentVuid!=0?be.SegmentVuid:be.CannonVuid)*7919u+(uint)(++dentSeq)*2654435761u);
-        var ev=new DentEvent(center,normal,depthLocal,radiusLocal,PlateSide.Whole,style,shotDirL,thickLocal,p.CraterLipRatio.Value,p.BlastBuckling.Value,seed);
+        double reach=isBlast?Math.Min(DentMath.NormalReach(radiusLocal),be.OuterRadiusM/sc):DentMath.NormalReach(radiusLocal);
+        var ev=new DentEvent(center,normal,depthLocal,radiusLocal,PlateSide.Whole,style,shotDirL,thickLocal,p.CraterLipRatio.Value,p.BlastBuckling.Value,seed,reach);
 
         bool topoChanged=false;
         Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
         if(p.SubdivEnabled.Value)
         {
             SubdivStretch(ev,out var sDir,out double sLen);
-            int added=LocalSubdiv.RefineGraded(sm,center,radiusLocal,normal,DentMath.NormalReach(radiusLocal),Math.Min(0.035/sc,p.SubdivTargetEdgeM.Value/sc),Math.Min(0.016/sc,p.SubdivCoreEdgeM.Value/sc),p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,PlateSide.Whole,isBrk,sDir,sLen);
+            int added=LocalSubdiv.RefineGraded(sm,center,radiusLocal,normal,reach,Math.Min(0.035/sc,p.SubdivTargetEdgeM.Value/sc),Math.Min(0.016/sc,p.SubdivCoreEdgeM.Value/sc),p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,PlateSide.Whole,isBrk,sDir,sLen);
             if(added>0){topoChanged=true;tg.Accel.Invalidate();}
         }
 

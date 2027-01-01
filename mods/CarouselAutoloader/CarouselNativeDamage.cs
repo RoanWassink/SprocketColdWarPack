@@ -37,6 +37,7 @@ internal static class CarouselNativeDamage
         { State=state; Register=register; Pool=pool; }
     }
     private static readonly Dictionary<IntPtr, Binding> Bindings=new();
+    private static readonly Dictionary<(IntPtr Register,int Entity),Binding> ByTarget=new();
     private static int warnings;
     private static int initTraces,meshTraces,hitTraces;
     private static void TraceInit(string message) { if(initTraces++<8) Plugin.ModLog.LogInfo("[Carousel damage init] "+message); }
@@ -103,6 +104,7 @@ internal static class CarouselNativeDamage
         var binding=new Binding(state,register,pool);
         binding.HealthChanged=(Action<IDurable,HealthChangeInfo>)((source,change)=>Guard(()=>Damage(binding,source,change)));
         Bindings[basket.Pointer]=binding;
+        ByTarget[(register.Pointer,basket.VUID.Value)]=binding;
         pool.add_HealthChanged(binding.HealthChanged);
         BindRack(state);
     }
@@ -138,17 +140,33 @@ internal static class CarouselNativeDamage
         return result;
     }
     private static void Damage(Binding binding, IDurable pool, HealthChangeInfo change)
+        =>Damage(binding,pool,-change.Delta);
+
+    // A previous impact on an empty part of the assembly can have spent
+    // all structural health. Keep verifying the physical rounds independently.
+    internal static void RemainingAmmoHit(IntPtr register,int entity,float requested,DamageModelDamageModifiers modifiers,float applied)
+    {
+        if(!Available||!LoaderIgnition.Ready||!ByTarget.TryGetValue((register,entity),out var binding)
+            ||binding.State.Damage.Ignited||binding.Rack==null||binding.Rack.AmountStored<=0)return;
+        var health=binding.Pool.HealthInfo;
+        // Same component-wise weighting as HealthPool.HealthDelta (0x1DE1380).
+        var weighted=binding.Pool.DamageModifiers*(DamageModifiers)modifiers;
+        float damage=CarouselDamagePolicy.RemainingAmmoDamage(weighted.Apply(requested),applied,health.Current,health.Max);
+        if(damage>0)Damage(binding,binding.Pool,damage);
+    }
+
+    private static void Damage(Binding binding, IDurable pool, float damage)
     {
         if(!Bindings.TryGetValue(binding.State.Basket.Pointer,out var current) || current!=binding ||
             pool.Pointer!=binding.Pool.Pointer || !binding.State.Active || !binding.State.Basket.IsInstalled) return;
         BindRack(binding.State);
         var rack=binding.Rack;
         if(rack==null || binding.Module==null || rack.Pointer!=binding.State.Rack?.Pointer)
-        { if(hitTraces<8) TraceHit($"basket={binding.State.Basket.VUID.Value} delta={change.Delta} skipped: rack={rack!=null} module={binding.Module!=null}"); return; }
+        { if(hitTraces<8) TraceHit($"basket={binding.State.Basket.VUID.Value} delta={-damage} skipped: rack={rack!=null} module={binding.Module!=null}"); return; }
         var max=pool.HealthInfo.Max;
-        var damage=-change.Delta;
         if(hitTraces<8) TraceHit($"basket={binding.State.Basket.VUID.Value} damage={damage} max={max} remaining={rack.AmountStored} ignited={binding.State.Damage.Ignited}");
         if(!binding.State.Damage.ShouldApply(rack.AmountStored,max,damage)) return;
+        if(LoaderIgnition.Ready&&!LoaderIgnition.HitBasket(binding.State,binding.Register.Pointer,rack.AmountStored))return;
         // Native threshold, ammunition encoding and remaining-propellant calculation retained.
         rack.ApplyDamage(max,damage);
     }
@@ -178,6 +196,8 @@ internal static class CarouselNativeDamage
     private static void Forget(IntPtr basket)
     {
         if(!Bindings.Remove(basket,out var binding)) return;
+        var key=(binding.Register.Pointer,binding.State.Basket.VUID.Value);
+        if(ByTarget.TryGetValue(key,out var found)&&found==binding)ByTarget.Remove(key);
         Guard(()=>UnbindRack(binding));
         if(binding.HealthChanged!=null) Guard(()=>binding.Pool.remove_HealthChanged(binding.HealthChanged));
         binding.HealthChanged=null;
@@ -299,6 +319,7 @@ internal static class CarouselNativeDamage
             // Same native rack parameters: RHA factor .1, density 3000, no spall, part priority 192.
             var parameters=new DamageModelParameters(.1f,0f,3000f,192);
             var ammo=geometry.Where(g=>g.SlotPrefixIndexCounts.Length==size.Capacity+1).ToArray();
+            state.HitMeshes=ammo;
             var vertices=new List<Vector3>(); var indices=new List<int>();
             foreach(var mesh in ammo)
             {

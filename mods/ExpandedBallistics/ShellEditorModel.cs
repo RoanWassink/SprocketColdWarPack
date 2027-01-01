@@ -6,7 +6,8 @@ namespace SprocketExpandedBallistics;
 
 /// <summary>Cannon numbers for the live column. The delegates wrap native calls at runtime; tests pass fakes.</summary>
 internal sealed record ShellPreviewCannon(double CalibreMm,double MuzzleVelocity,ushort PenetratorConstant,double PropellantLengthMm,
-    Func<DartBallistics,double>? Penetration=null,Func<ShellProfile,double>? ChemicalBudget=null,string? VehicleEra=null);
+    Func<DartBallistics,double>? Penetration=null,Func<ShellProfile,double>? ChemicalBudget=null,string? VehicleEra=null,
+    ApheSettings? Aphe=null,double ApheTuning=1);
 internal enum ShellIssueKind{Error,Warning,Info}
 internal sealed record ShellIssue(string Text,ShellIssueKind Kind,string? Group=null,string? Field=null);
 internal sealed record ShellRowView(string Id,string Title,string Subtitle,string Tag,string? State,int Errors,bool Draft,string Chain="",string Reason="",bool Unavailable=false,DateTime? Date=null,bool Archived=false);
@@ -330,6 +331,21 @@ internal sealed class ShellEditorModel
         if(value==s.Numbers.GetValueOrDefault(key)){if(had)Changed(null);return;}
         Apply(key,value,f);
     }
+    // Lengths in mm are a view of the existing calibre-based profile. Keep
+    // full precision so a 24 mm core on a 105 mm gun survives a round trip.
+    internal void EditMillimetres(string key,string text)
+    {
+        if(Cannon is not {CalibreMm:>0} c||Sel is not {} s||s.Behavior!="apfsds"||
+            key is not ("penetratorDiameterFactor" or "penetratorLengthInCalibres"))return;
+        var field=FieldsByKey[key];
+        if(!double.TryParse(text.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out double mm)||
+            !double.IsFinite(mm)||mm<c.CalibreMm*field.Min||mm>c.CalibreMm*field.Max)
+        {
+            pending[(s.Id,key)]=(text,$"Enter a size between {c.CalibreMm*field.Min:0.##} and {c.CalibreMm*field.Max:0.##} mm.");
+            Changed(null);return;
+        }
+        EditText(key,Math.Clamp(mm/c.CalibreMm,field.Min,field.Max).ToString("R",CultureInfo.InvariantCulture));
+    }
     private void Apply(string key,double value,ModularShellDraft.Field f)
     {
         var index=Selected;
@@ -611,6 +627,7 @@ internal sealed class ShellEditorModel
     private ShellIssue[] liveIssues=Array.Empty<ShellIssue>();
     private ShellIssue[] issues=Array.Empty<ShellIssue>();private (int Version,int Live) issuesKey=(-1,-1);
     private int liveStamp;
+    internal int LiveStamp{get{Refresh();return liveStamp;}}
     internal string? LiveCompileError{get{Refresh();return compileError;}}
     private string? compileError;
     internal ShellProfile? LiveProfile{get{Refresh();return liveProfile;}}
@@ -674,7 +691,7 @@ internal sealed class ShellEditorModel
             }
             else if(profile.Behavior=="aphe")
             {
-                var aphe=ApheRules.Effective(profile,ApheSettings.Default);
+                var aphe=ApheRules.Effective(profile,c.Aphe??ApheSettings.Default);
                 var basePen=c.Penetration is {} pen?FormattableString.Invariant($"{pen(dart):0} mm RHA"):"RHA: needs the game";
                 values[6]=FormattableString.Invariant($"{basePen} · fuse \u2265{aphe.FuseSensitivityRhaMm:0.#} mm / {aphe.FuseDelayMeters:0.##} m");
             }
@@ -683,10 +700,16 @@ internal sealed class ShellEditorModel
                 values[7]=$"{a.FlightSpeed:0} m/s · {a.MaxTurnRate:0}°/s · {ShellEditorText.Option("guidanceMode",a.GuidanceMode)}";
             else if(profile.Behavior=="aphe")
             {
-                var aphe=ApheRules.Effective(profile,ApheSettings.Default);
-                var plan=ApheRules.Plan(c.CalibreMm,1.0,aphe);
-                var fragPen=ApheRules.EstimateFragmentPenetrationMm(plan,dart.PenetratorConstant);
-                values[7]=FormattableString.Invariant($"{plan.TotalCount} frags · {plan.TotalMassKg*1000/plan.TotalCount:0} g · ~{fragPen:0} mm ({aphe.ConeHalfAngleDegrees*2:0}°)");
+                var aphe=ApheRules.Effective(profile,c.Aphe??ApheSettings.Default);
+                var plan=ApheRules.Plan(c.CalibreMm,c.ApheTuning,aphe,dart.Mass);
+                values[7]=FormattableString.Invariant($"{plan.TotalCount} fragments · {plan.TotalMassKg*1000/plan.TotalCount:0} g average · {aphe.ConeHalfAngleDegrees*2:0}°");
+            }
+            else if(profile.Behavior=="apfsds")
+            {
+                values[7]=$"Length / width {dart.Length/dart.Diameter:0.#} to 1";
+                var raw=ShellBallistics.Calculate(c.CalibreMm,c.MuzzleVelocity,c.PenetratorConstant,profile.Settings,profile.Dart?.SabotMassPercent??0);
+                if(raw.PenetratorConstant!=dart.PenetratorConstant)
+                    found.Add(new("This dart has reached its penetration limit. Raising penetration quality further will have no effect.",ShellIssueKind.Info));
             }
             else values[7]="Ballistic";
         }

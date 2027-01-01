@@ -1,15 +1,14 @@
 namespace SprocketThermalSight;
 
-// Local record of the distance this mod last committed through the native
-// ScopeController.SetGunConvergance path. ScopeController owns the authoritative
-// retained value; this record only detects identity changes and manual input.
+// The automatic gun layer can use a longer distance than the manual dial.
+// Keep the read-back separately so manual changes always release the correction.
 public readonly record struct RangefinderZeroRecord(
-    long Scope, long Sight, long Cannon, double Range, int Revision);
+    long Scope, long Sight, long Cannon, double Range, int Revision)
+{
+    public double DialRange {get;init;} = Range;
+}
 
-// Pure policy for the automatic-laser native distance commit. No native writes
-// happen here. Rounding is only the range value; the caller commits it through
-// ScopeController.SetGunConvergance, whose native field is retained on the
-// controller and used by SetAimPoint.
+// Pure policy for the automatic laser and its corresponding manual dial setting.
 public static class RangefinderZeroingPolicy
 {
     public const double MinimumRange = 50;
@@ -29,6 +28,18 @@ public static class RangefinderZeroingPolicy
 
     public static bool ValidIdentity(long scope, long sight, long cannon)
         => scope != 0 && sight != 0 && cannon != 0;
+
+    public static RangefinderZeroRecord? CommitAutomatic(RangefinderZeroRecord? previous,
+        long scope,long sight,long cannon,double measured,double expectedDial,double actualDial)
+    {
+        if(!double.IsFinite(measured)||measured<=0||measured>MaximumRange||
+           expectedDial<=0||!Matches(expectedDial,actualDial))return null;
+        var aim=Setting(measured,MinimumRange,MaximumRange);
+        var retained=Commit(previous,scope,sight,cannon,actualDial);
+        return retained is {} value&&aim is {} metres
+            ? value with {Range=Math.Max(actualDial,metres),DialRange=actualDial}
+            : null;
+    }
 
     // Only the active, owned automatic-laser path with a linked, healthy,
     // non-guided cannon may write the retained native distance.
@@ -73,7 +84,7 @@ public static class RangefinderZeroingPolicy
     {
         if (record is not { } value || !double.IsFinite(nativeReadBack)) return false;
         if (value.Scope != scope || value.Sight != sight || value.Cannon != cannon) return false;
-        return !Matches(value.Range, nativeReadBack);
+        return !Matches(value.DialRange, nativeReadBack);
     }
 
     // A retained automatic value is current only while the identity and the
@@ -83,12 +94,17 @@ public static class RangefinderZeroingPolicy
     {
         if (record is not { } value || !double.IsFinite(nativeReadBack)) return false;
         return value.Scope == scope && value.Sight == sight && value.Cannon == cannon
-            && Matches(value.Range, nativeReadBack);
+            && Matches(value.DialRange, nativeReadBack);
     }
 
     public static bool Matches(double expected, double observed, double tolerance = ManualTolerance)
         => double.IsFinite(expected) && double.IsFinite(observed)
            && Math.Abs(expected - observed) <= Math.Max(0, tolerance);
+
+    public static float Readout(RangefinderZeroRecord? zero,long scope,long sight,float dial)
+        =>zero is {} active && active.Scope==scope && active.Sight==sight &&
+          Matches(active.DialRange,dial) && active.Range is >=MinimumRange and <=MaximumRange
+          ? (float)active.Range : dial;
 
     // The requested target is stationary in world space; in the launch frame its
     // relative velocity is the negative of the platform's inherited velocity.

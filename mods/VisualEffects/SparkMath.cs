@@ -137,10 +137,18 @@ internal static class SparkMath
             r = 0.75f + 0.25f * t; g = 0.08f + 0.24f * t; b = 0.01f + 0.04f * t;
         }
 
+        // Use a short virtual exposure. A full frame of travel turns the
+        // first volley into long, parallel white spokes in daylight.
+        bool muzzle=s.Kind==SparkKind.Muzzle;
+        float exposure=muzzle?.18f:.32f;
+        float width=s.Width*(muzzle?.38f:.54f);
+        brightness*=muzzle?.12f:.23f;
+        g*=.72f;
+        b*=.34f;
         var speed = s.Vel.Length();
         var dir = speed > 1e-4f ? s.Vel / speed : Vector3.UnitY;
         var maxStreak = Math.Clamp(s.Width * 24f, 0.25f, 0.90f);
-        var streakLen = Math.Clamp(speed * s.StreakSeconds, s.Width * 2.2f, maxStreak);
+        var streakLen = Math.Clamp(speed * s.StreakSeconds * exposure, width * 2.2f, maxStreak*.6f);
         var head = s.Pos;
         var tail = head - dir * streakLen;
         var mid = (head + tail) * 0.5f;
@@ -148,7 +156,7 @@ internal static class SparkMath
         var side = Vector3.Cross(dir, toCam);
         if (side.LengthSquared() < 1e-6f)
             side = Vector3.Cross(dir, MathF.Abs(dir.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX);
-        side = SafeNorm(side, Vector3.UnitX) * (s.Width * 0.5f);
+        side = SafeNorm(side, Vector3.UnitX) * (width * .5f);
 
         v0 = head - side;
         v1 = head + side;
@@ -171,7 +179,7 @@ internal static class SparkMath
                 Pos = muzzle + forward * Range(rng, 0.05f, 0.45f * sq),
                 Vel = dir * (Range(rng, 30f, 80f) * sq),
                 Age = 0f,
-                Life = Range(rng, 0.25f, 0.75f) * MathF.Sqrt(sq),
+                Life = Range(rng, .09f, .29f) * MathF.Sqrt(sq),
                 Drag = Range(rng, 2.3f, 3.3f),
                 Gravity = Range(rng, 0.35f, 0.6f),
                 Width = Range(rng, 0.022f, 0.044f) * sq,
@@ -258,15 +266,15 @@ internal static class SparkMath
         Basis(n, out var t1, out var t2);
         for (var i = 0; i < count; i++)
         {
-            var ember = i >= count * 4 / 5;
-            var dir = ConeDir(rng, n, t1, t2, ember ? 58f : 32f);
+            var ember = i%3==0;
+            var dir = ConeDir(rng, n, t1, t2, ember ? 78f : 54f);
             into[i] = new Spark
             {
                 Kind = SparkKind.Penetration,
                 Pos = pos + n * 0.05f,
-                Vel = dir * (Range(rng, ember ? 8f : 16f, ember ? 24f : 58f) * sq),
+                Vel = dir * (Range(rng, ember ? 4f : 13f, ember ? 13f : 46f) * sq),
                 Age = 0f,
-                Life = Range(rng, ember ? 0.9f : 0.5f, ember ? 1.85f : 1.55f),
+                Life = Range(rng, ember ? .34f : .09f, ember ? .78f : .32f),
                 Drag = ember ? 1.35f : Range(rng, 1.7f, 2.5f),
                 Gravity = Range(rng, 0.8f, 1.05f),
                 Width = Range(rng, 0.026f, 0.054f) * sq,
@@ -455,7 +463,7 @@ internal static class SparkMath
         for (var i = 0; i < count; i++)
         {
             var isFwd = i < fwdSplit;
-            var dir = isFwd ? ConeDir(rng, axis, t1, t2, i < fwdSplit / 2 ? 18f : 34f) : AnnularDir(rng, axis, t1, t2, 68f, 84f);
+            var dir = isFwd ? ConeDir(rng, axis, t1, t2, i < fwdSplit / 2 ? 10f : 26f) : AnnularDir(rng, axis, t1, t2, 68f, 84f);
             into[i] = new Spark
             {
                 Kind = SparkKind.Heat,
@@ -484,11 +492,11 @@ internal static class SparkMath
         var axis = SafeNorm(outward, Vector3.UnitY);
         count = ScaledCount(60, 95, s, tuning.Intensity, into.Length);
         Basis(axis, out var t1, out var t2);
-        var fwdSplit = count * 55 / 100;
+        var fwdSplit = count / 3;
         for (var i = 0; i < count; i++)
         {
             var isFwd = i < fwdSplit;
-            var dir = isFwd ? ConeDir(rng, axis, t1, t2, i < fwdSplit / 2 ? 38f : 62f) : AnnularDir(rng, axis, t1, t2, 70f, 88f);
+            var dir = isFwd ? ConeDir(rng, axis, t1, t2, 62f) : AnnularDir(rng, axis, t1, t2, 78f, 88f);
             into[i] = new Spark
             {
                 Kind = SparkKind.Hesh,
@@ -519,7 +527,7 @@ internal static class SparkMath
         Basis(axis, out var t1, out var t2);
         for (var i = 0; i < count; i++)
         {
-            var dir = ConeDir(rng, axis, t1, t2, i < count / 2 ? 30f : 55f);
+            var dir = ConeDir(rng, (i&1)==0?axis:-axis, t1, t2, 90f);
             into[i] = new Spark
             {
                 Kind = SparkKind.Aphe,

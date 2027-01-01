@@ -42,6 +42,52 @@ public sealed partial class Runtime
         return isSolid;
     }
 
+    // Only an authored EB cassette counts. Renderer bounds are a broad phase, never proof.
+    private BackingSamples? SkinSupport(Tracked t,PlateStructure skin,DentTarget target,V3 center,V3 normal,
+        double probeSpanMm,double radius,BlastEvent e)
+    {
+        if(!(probeSpanMm>0)||!e.EbHasData)return null;
+        try
+        {
+            var world=SideOps.ToMat4(target.Filter.transform.localToWorldMatrix);
+            var axis=world.Dir(normal);
+            // The original thickness probe uses mean scale. Recover distance along the
+            // actual ray for scaled skins without changing the ballistic thickness.
+            double thicknessMm=probeSpanMm*VM.Len(axis)/target.Scale;
+            if(!BlastSkin.CanSupport(e.Kind,thicknessMm))return null;
+            if(skin.armourTechID?.StartsWith("ebCassette_",StringComparison.Ordinal)==true)return null;
+            var pos=world.Point(center);
+            var inward=VM.Norm(axis,default);
+            var samples=new BackingSamples(pos,inward,thicknessMm/1000,radius,world);
+            var point=new Vector3(pos.X,pos.Y,pos.Z);
+            int candidates=0,nearest=-1;
+            foreach(var pe in t.AllPlates)
+            {
+                if(pe.Plate==null||pe.Plate.WasCollected||pe.Plate.Pointer==skin.Pointer)continue;
+                if(led.IsGone(t.Root,pe.Vuid)||State.IsHidden(t.Root,pe.Vuid)||led.IsBroken(t.Root,pe.Vuid,PlateSide.Whole))continue;
+                if(BoundsDistance(pe.Rends,point,out _)>Math.Max(BackingSamples.DiagnosticRange,radius*0.55)+0.10)continue;
+                if(pe.Plate.armourTechID?.StartsWith("ebCassette_",StringComparison.Ordinal)!=true)continue;
+                candidates++;
+                if(PlateSurface(t.Root,pe) is not {} mesh)continue;
+                double previous=samples.CenterGapMm;
+                samples.Sample(SideOps.ToMat4(mesh.Transform.worldToLocalMatrix),mesh.Accel,mesh.Vertices,mesh.Tris,mesh.Version,mesh.Alive);
+                if(samples.CenterGapMm<previous)
+                {
+                    nearest=pe.Vuid;
+                    samples.CassetteMm=QuickThicknessMm(t.Root,pe.Plate,pe.Vuid);
+                }
+            }
+            string gap=double.IsFinite(samples.CenterGapMm)?$"{samples.CenterGapMm:0.0}mm":"unmeasured";
+            BLine($"[BACKING] kind={e.Kind} thickness={thicknessMm:0.0}mm perf={e.EbPerforated} candidates={candidates} cassette={nearest} gap={gap} support={samples.Support:0.00}");
+            return samples.HasBacking?samples:null;
+        }
+        catch(Exception ex)
+        {
+            if(Plugin.Instance.DetailedLogging.Value)BLine("[BACKING] skipped: "+ex.Message);
+            return null;
+        }
+    }
+
     // ---- 1.0.0/1.0.9: localized ragged blast holes with TNT scaling & through-breach propagation ----
     private sealed class BlastWaveState
     {
@@ -125,6 +171,9 @@ public sealed partial class Runtime
             if(actualDistM>holeReach)return;
             var centerW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
             bool blocked=(!isAphe&&actualDistM>0.04&&frontCos<=0.0)||(actualDistM>0.06&&IsBlastOccluded(t,vuid,e.Pos,centerW));
+            bool ShieldedByHull(V3 from)=>BlastSkin.IsSurfaceBlast(e.Kind)&&
+                BlastOcclusion.SegmentBlocked(tg.Accel,sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,from,center,0.003/sc,0.005/sc,ok);
+            if(!blocked)blocked=ShieldedByHull(blastLocal);
             if(blocked)
             {
                 if(wave==null||!wave.AnyBreached||wave.ResidualBreachMm<=2.0)return;
@@ -133,6 +182,8 @@ public sealed partial class Runtime
                 if(portalDistM>holeReach)return;
                 if(!BreachDamageMath.IsBehindHole(new V3(wave.BreachPosW.x,wave.BreachPosW.y,wave.BreachPosW.z),new V3(wave.BreachInwardW.x,wave.BreachInwardW.y,wave.BreachInwardW.z),new V3(centerW.x,centerW.y,centerW.z),Math.Max(0.45,wave.MaxBreachHoleR*1.4)))return;
                 if(portalDistM>0.18&&IsBlastOccluded(t,vuid,portalW,centerW))return;
+                var portal=tf.InverseTransformPoint(portalW);
+                if(ShieldedByHull(new V3(portal.x,portal.y,portal.z)))return;
                 viaBreachPortal=true;
                 var pw=(centerW-portalW);
                 var pwL=pw.sqrMagnitude>1e-8f?tf.InverseTransformDirection(pw.normalized).normalized:Vector3.down;
@@ -188,6 +239,26 @@ public sealed partial class Runtime
         if(!p.BreakEnabled.Value||totalCapMm<localThMm)
         {
             if(viaBreachPortal)return;
+            bool heatContact=BlastSkin.HeatContact(e.Kind,e.HasSnap,direct,e.Embedded,isSolid,actualDistM);
+            if(!e.HeatMarked&&p.DentEnabled.Value&&p.PenetrationGlowEnabled.Value&&heatContact)
+            {
+                e.HeatMarked=true;
+                // A closed block still has a thin double-sided render skin. Its closest
+                // triangle may be the back face, especially on the mirrored side.
+                var axis=tf.InverseTransformDirection(BlastPushDir(e)).normalized;
+                var inward=new V3(axis.x,axis.y,axis.z);
+                var origin=VM.Sub(center,VM.Mul(inward,.08/sc));
+                var face=center;
+                var n=DentMath.Orient(normal,inward);
+                if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,origin,inward,.12/sc,ok,out var distance,out var surface,out _))
+                {
+                    face=VM.Add(origin,VM.Mul(inward,distance));
+                    n=DentMath.Orient(surface,inward);
+                }
+                double radius=Math.Clamp(cal*.00026,.016,.047)/sc;
+                Safe("HEAT contact",()=>SpawnPenetrationGlowRing(root,tg,side,tf,sc,face,n,VM.Mul(n,-1),
+                    radius,.17,default,PenetrationHoleKind.HeatJet,0,closed:true));
+            }
             if(canAccum)holeZoneDmg[zKey]=totalCapMm;
             if(p.LogDamage.Value&&(capMm>=1.0||direct))
                 Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm d={actualDistM:0.00}m localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm (dent only{(edgeOn?", edge-on":"")})");
@@ -201,7 +272,18 @@ public sealed partial class Runtime
                 if(depth>=0.8)
                 {
                     double r=DentMath.BlastRadiusM(BlastMath.Radius(p.BlastRadiusPer100mm.Value,cal),p.BlastRadiusFactor.Value);
-                    EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=direct,IsSolidBlock=isSolid,Pos=distPos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=localThMm});
+                    bool heat=string.Equals(e.Kind,"heat",StringComparison.OrdinalIgnoreCase);
+                    double sampleRadius=heat?BlastSkin.HeatRadius(r,cal):r;
+                    var backing=edgeOn||isSolid?null:SkinSupport(t,plate,tg,center,normal,probeSpanMm,sampleRadius,e);
+                    if(heat)(depth,r)=BlastSkin.HeatDent(depth,r,cal,backing?.Support??0);
+                    else depth*=BlastSkin.DeflectionScale(backing?.Support??0);
+                    // SimulationRan can also queue a full kinetic crater for the same
+                    // embedded jet, based on the thin render skin of a solid block.
+                    // Use the contact dent once, with the block thickness above.
+                    if(isSolid&&heatContact&&direct)
+                        dentQueue.RemoveAll(d=>d.T.Root==root&&d.Vuid==vuid&&d.Side==side&&d.Src==DentSrc.Kin&&
+                            d.Style==DentStyle.Embedded&&(d.Pos-distPos).sqrMagnitude<.0001f);
+                    EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=direct||heatContact,IsSolidBlock=isSolid,Pos=distPos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=localThMm,Backing=heat?null:backing});
                 }
             }
             return;
@@ -211,9 +293,10 @@ public sealed partial class Runtime
         double rHole=BlastBreachMath.BreachHoleRadiusM(totalCapMm,localThMm,cal,p.BlastHoleMaxRadiusM.Value,tntEq,destrFactor);
         double ratio=totalCapMm/Math.Max(localThMm,1.0);
         if(p.LogDamage.Value)
-            Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm{(viaBreachPortal?$" (via portal d={portalDistM:0.00}m)":$" d={actualDistM:0.00}m")} localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm -> PUNCH HOLE R={rHole:0.00}m (tnt={tntEq:0.0}x factor={destrScale:0.00}x)");
+            Plugin.Info($"[DMG] vuid={vuid} side={SideName(side)} cal={cal:0}mm{(viaBreachPortal?$" (via portal d={portalDistM:0.00}m)":$" d={actualDistM:0.00}m")} localTh={localThMm:0.0}mm{(isSolid?" [Solid block]":"")} cap={totalCapMm:0.0}/{localThMm:0.0}mm -> armour breach R={rHole:0.00}m (tnt={tntEq:0.0}x factor={destrScale:0.00}x)");
         BallisticsEffectProbe.ReportPlate(e.EbSeq,vuid,localThMm,totalCapMm,true,rHole,isSolid,direct);
-        if(ExecuteHolePunch(t,comp,vuid,plate,plan,set,tg,side,e,center,normal,rHole,ratio,cal,totalCapMm,localThMm,breachedVehicles,out var punchedW,out var punchedInW)
+        var support=isSolid||viaBreachPortal||!BlastSkin.IsSurfaceBlast(e.Kind)?null:SkinSupport(t,plate,tg,center,normal,probeSpanMm,rHole,e);
+        if(ExecuteHolePunch(t,comp,vuid,plate,plan,set,tg,side,e,center,normal,rHole,support,ratio,cal,totalCapMm,localThMm,breachedVehicles,out var punchedW,out var punchedInW)
             &&blastWaves!=null)
         {
             double residual=BlastBreachMath.ResidualBreachMm(totalCapMm,localThMm);
@@ -227,7 +310,7 @@ public sealed partial class Runtime
         }
     }
 
-    private readonly List<(GameObject RootGo,Vector3 WorldPos,float RadiusSq,int UntilFrame)> holeDecalSweeps=new();
+    private readonly List<(GameObject RootGo,Vector3 LocalPos,double Radius,int UntilFrame)> holeDecalSweeps=new();
 
     private int HideImpactMarksNear(GameObject? searchRoot,Vector3 worldPos,double radiusM)
     {
@@ -239,7 +322,7 @@ public sealed partial class Runtime
             foreach(var tr in searchRoot.GetComponentsInChildren<Transform>(true))
             {
                 if(tr==null||tr.gameObject==searchRoot||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
-                if((tr.position-worldPos).sqrMagnitude<=cutSq){tr.gameObject.SetActive(false);hiddenDecals.Add(tr.gameObject);n++;}
+                if((tr.position-worldPos).sqrMagnitude<=cutSq&&RetireImpactMark(tr))n++;
             }
         }catch{}
         return n;
@@ -249,7 +332,7 @@ public sealed partial class Runtime
     {
         if(searchRoot==null||searchRoot.WasCollected)return;
         if(holeDecalSweeps.Count>=64)holeDecalSweeps.RemoveAt(0);
-        holeDecalSweeps.Add((searchRoot,worldPos,(float)(radiusM*radiusM),Time.frameCount+24));
+        holeDecalSweeps.Add((searchRoot,searchRoot.transform.InverseTransformPoint(worldPos),radiusM,Time.frameCount+24));
     }
 
     private void SweepHoleDecals()
@@ -259,7 +342,7 @@ public sealed partial class Runtime
         {
             var s=holeDecalSweeps[i];
             if(Time.frameCount>s.UntilFrame||s.RootGo==null||s.RootGo.WasCollected){holeDecalSweeps.RemoveAt(i);continue;}
-            HideImpactMarksNear(s.RootGo,s.WorldPos,Math.Sqrt(s.RadiusSq));
+            HideImpactMarksNear(s.RootGo,s.RootGo.transform.TransformPoint(s.LocalPos),s.Radius);
         }
     }
 
@@ -274,7 +357,7 @@ public sealed partial class Runtime
                 if(tr==null||tr.gameObject==go||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
                 var lp=plate.WorldToStructureSpace(tr.position);
                 var dv=VM.Sub(new V3(lp.x,lp.y,lp.z),centerStruct);
-                if(VM.Dot(dv,dv)<=cut){tr.gameObject.SetActive(false);hiddenDecals.Add(tr.gameObject);}
+                if(VM.Dot(dv,dv)<=cut)RetireImpactMark(tr);
             }
         }catch{}
     }
@@ -302,7 +385,7 @@ public sealed partial class Runtime
         foreach(int av in attJob.HiddenAttachedVuids)RemovePartArmourInPlace(t,root,av);
     }
 
-    private bool ExecuteHolePunch(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,DentSet set,DentTarget tg,PlateSide side,BlastEvent e,V3 center,V3 normal,double rHole,double ratio,double cal,double breachCapMm,double localThMm,HashSet<long>? breachedVehicles,out Vector3 hitW,out Vector3 inwardW)
+    private bool ExecuteHolePunch(Tracked t,VehicleComponent comp,int vuid,PlateStructure plate,SidePlan? plan,DentSet set,DentTarget tg,PlateSide side,BlastEvent e,V3 center,V3 normal,double rHole,BackingSamples? backing,double ratio,double cal,double breachCapMm,double localThMm,HashSet<long>? breachedVehicles,out Vector3 hitW,out Vector3 inwardW)
     {
         hitW=e.Pos;inwardW=Vector3.down;
         var sw=Stopwatch.StartNew();
@@ -314,10 +397,35 @@ public sealed partial class Runtime
         var posL=tf.InverseTransformPoint(e.Pos);
         var blastLocal=new V3(posL.x,posL.y,posL.z);
 
-        double edgeScale=Math.Max(1.0,rHole/0.40);
-        double rHoleLocal=rHole/sc;
+        // Keep rHole for armour updates, blast propagation, internal damage and EB reports.
+        double support=backing?.Support??0;
+        hitW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
+        inwardW=tf.TransformDirection(new Vector3(normal.X,normal.Y,normal.Z)).normalized;
+        var hitStruct=plate.WorldToStructureSpace(hitW);
+        var centerStruct=new V3(hitStruct.x,hitStruct.y,hitStruct.z);
+        double wallReach=BlastSkin.IsSurfaceBlast(e.Kind)?BlastSkin.WallReach(localThMm,sc):double.PositiveInfinity;
+        backing?.SetBreach(breachCapMm);
+        bool KeepSkin(BackingSamples field,Vector3 pos,Vector3 dir)
+        {
+            // Keep the skin continuous, including all LODs. This is still a ballistic
+            // breach of the outer layer. No plate material was visually removed.
+            if(p.DentEnabled.Value)
+            {
+                double d=Math.Clamp(field.CenterGapMm+10,12,38);
+                EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=true,AtBreach=true,Pos=pos,Dir=dir,DepthMm=d,RadiusM=Math.Clamp(rHole*1.25,0.12,0.50),Q=Math.Clamp(ratio*0.5,0.45,1.0),ThicknessMm=localThMm,Backing=field});
+            }
+            HideAttachedNearHole(t,comp,vuid,plan,side,pos,rHole,e,ratio);
+            ScheduleArmourHoleUpdate(t,root,vuid,plate,side,centerStruct,rHole);
+            ApplyBreachInternalDamage(t,vuid,pos,dir,rHole,cal,breachCapMm,localThMm,e,breachedVehicles);
+            Plugin.Info($"[BACKED] vuid={vuid} side={SideName(side)} gap={field.CenterGapMm:0.0}mm cassette={field.CassetteMm:0.0}mm visual=closed armourR={rHole:0.00}m");
+            return true;
+        }
+        if(backing?.HoldsSkin(breachCapMm)==true)return KeepSkin(backing,hitW,inwardW);
+        double tear=backing?.MaxTear(rHole)??rHole;
+        double edgeScale=Math.Max(1.0,tear/0.40);
+        double rHoleLocal=tear/sc;
         double curlWidthLocal=Math.Clamp(p.TearCurlWidthM.Value*Math.Sqrt(edgeScale),p.TearCurlWidthM.Value,0.45)/sc;
-        double curlDepthLocal=p.TearCurlDepthMm.Value/1000.0/sc;
+        double curlDepthLocal=p.TearCurlDepthMm.Value*BlastSkin.DeflectionScale(support)/1000.0/sc;
         int holeId=HoleMath.HoleIdBase+(++holeSeq);
         uint seed=unchecked((uint)vuid*7919u+(uint)holeSeq*2654435761u);
 
@@ -328,11 +436,26 @@ public sealed partial class Runtime
             double core=Math.Max(0.036*edgeScale,p.SubdivCoreEdgeM.Value*edgeScale)/sc;
             double outer=(p.SubdivTargetEdgeM.Value*edgeScale)/sc;
             Func<int,bool>? isBrk=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
-            int added=LocalSubdiv.RefineGraded(sm,center,rSub,normal,DentMath.NormalReach(rSub),outer,core,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,side,isBrk);
+            int added=LocalSubdiv.RefineGraded(sm,center,rSub,normal,Math.Min(wallReach,DentMath.NormalReach(rSub)),outer,core,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,side,isBrk);
             if(added>0){topoChanged=true;tg.Accel.Invalidate();}
         }
 
-        int punched=HolePunch.Punch(sm,center,normal,rHoleLocal,side,holeId,tg.AppliedBroken,seed,out int remTris,out int totTris);
+        double refineMs=sw.Elapsed.TotalMilliseconds;
+        var cutBacking=backing;
+        int punched=HolePunch.Punch(sm,center,normal,rHole/sc,side,holeId,tg.AppliedBroken,seed,out int remTris,out int totTris,wallReach,cutBacking);
+        if(punched==0&&cutBacking?.LipOnly==true)
+        {
+            if(topoChanged)MeshOps.Upload(tg,true);
+            return KeepSkin(cutBacking,hitW,inwardW);
+        }
+        if(punched==0&&cutBacking!=null)
+        {
+            // Coarse mesh with no centroid in the smaller tear. Preserve the normal breach path.
+            tear=rHole;
+            rHoleLocal=tear/sc;
+            cutBacking=null;
+            punched=HolePunch.Punch(sm,center,normal,rHoleLocal,side,holeId,tg.AppliedBroken,seed,out remTris,out totTris,wallReach);
+        }
         if(punched==0)
         {
             double q=DentMath.BlastRatio(ratio,1.0);
@@ -357,11 +480,12 @@ public sealed partial class Runtime
                 try{if(tg.Rend!=null)mr.sharedMaterials=tg.Rend.sharedMaterials;}catch{}
                 var nWorld=tf.TransformDirection(new Vector3(-normal.X,-normal.Y,-normal.Z)).normalized;
                 var debJob=new BreakJob{T=t,Comp=comp,Vuid=vuid,Side=side,HasBlast=true,BlastPos=e.Pos+nWorld*0.4f,Ratio=ratio};
-                FinishDebris(debJob,item,ht,debMesh,0,$"hole R={rHole:0.00}m tris={punched}");
+                FinishDebris(debJob,item,ht,debMesh,0,$"hole R={tear:0.00}m tris={punched}");
             }
         }
 
-        var hev=new HoleEvent{Center=center,Normal=normal,BlastLocal=blastLocal,RadiusM=rHoleLocal,CurlDepthM=curlDepthLocal,CurlWidthM=curlWidthLocal,Side=side,HoleId=holeId,Seed=seed};
+        double cutMs=sw.Elapsed.TotalMilliseconds;
+        var hev=new HoleEvent{Center=center,Normal=normal,BlastLocal=blastLocal,RadiusM=rHole/sc,Backing=cutBacking,MaxNormalM=wallReach,CurlDepthM=curlDepthLocal,CurlWidthM=curlWidthLocal,Side=side,HoleId=holeId,Seed=seed};
         tg.AppliedBroken.Add(holeId);
         tg.Holes.Add(hev);
         tg.AppliedHoles=tg.Holes.Count;
@@ -369,9 +493,10 @@ public sealed partial class Runtime
         var movedVerts=new List<int>(64);
         if(p.TearCurlDepthMm.Value>0)
         {
-            TearCurl.Apply(sm,new HashSet<int>{holeId},c=>tg.AppliedBroken.Contains(c),blastLocal,curlDepthLocal,curlWidthLocal,localThMm/1000.0,sm.MaxDepthM,seed,movedVerts);
+            TearCurl.Apply(sm,new HashSet<int>{holeId},c=>tg.AppliedBroken.Contains(c),blastLocal,curlDepthLocal,curlWidthLocal,localThMm/1000.0,sm.MaxDepthM,seed,movedVerts,cutBacking);
             if(movedVerts.Count>0)SmartNormals.Compute(sm,movedVerts,p.SmoothAngleDeg.Value,c=>tg.AppliedBroken.Contains(c));
         }
+        double curlMs=sw.Elapsed.TotalMilliseconds;
         MeshOps.Upload(tg,true);
         tg.Accel.Invalidate();
 
@@ -383,35 +508,36 @@ public sealed partial class Runtime
             ltg.LowDirty=true;
         }
         SyncShadowProxy(set);
+        double meshMs=sw.Elapsed.TotalMilliseconds;
 
-        hitW=tf.TransformPoint(new Vector3(center.X,center.Y,center.Z));
-        var hitStruct=plate.WorldToStructureSpace(hitW);
-        var centerStruct=new V3(hitStruct.x,hitStruct.y,hitStruct.z);
-        HideHoleDecals(comp,plate,centerStruct,rHole);
+        HideHoleDecals(comp,plate,centerStruct,tear);
+        Safe("tear details",()=>RemoveDetailsInTear(tg,side,center,rHoleLocal));
+        // Native marks may arrive after the initial sweep. Stay on this plate, away from the backing.
+        if(p.HideDecalsOnHoles.Value)QueueHoleDecalSweep(comp.gameObject,hitW,tear*1.15);
         HideAttachedNearHole(t,comp,vuid,plan,side,hitW,rHole,e,ratio);
-        inwardW=tf.TransformDirection(new Vector3(normal.X,normal.Y,normal.Z)).normalized;
         var nrmW=-inwardW;
-        if(p.EnableEffects.Value)
-            PlayExplosion(new Hit{T=t,Comp=comp,Vuid=vuid,Pos=hitW,Normal=nrmW,Dir=inwardW,CalibreMm=(int)Math.Round(cal)});
+        // The source explosion already played. A second, vehicle-parented flash hangs in the opening.
         ScheduleArmourHoleUpdate(t,root,vuid,plate,side,centerStruct,rHole);
         Vector3 holePosW=hitW;
-        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(t,vuid,side,plateBroken:false,rHole,e.Pos,hasBlast:true));
         Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
         Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(t,vuid,side,plateBroken:false,holePosW,rHole,e.Pos,hasBlast:true));
         if(p.DentEnabled.Value&&remTris>0)
         {
             double tntEqH=BlastBreachMath.TntEquivalent(cal,e.EbHasData,e.EbPower,e.Kind);
-            double buckleR=BlastShockwaveMath.ShockwaveBuckleRadiusM(rHole,tntEqH);
+            double buckleR=BlastShockwaveMath.ShockwaveBuckleRadiusM(tear,tntEqH);
             double buckleDepth=Math.Clamp((localThMm<=25.0?95.0:95.0*Math.Pow(25.0/localThMm,0.55))*Math.Clamp(Math.Pow(Math.Max(1.0,ratio),0.25),1.0,1.5),16.0,125.0);
-            EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=true,IsSolidBlock=IsSolidBlockPlate(root,plate,vuid),Pos=holePosW,Dir=inwardW,DepthMm=buckleDepth,RadiusM=buckleR,Q=Math.Clamp(ratio*0.5,0.45,1.0),ThicknessMm=localThMm});
+            buckleDepth*=BlastSkin.DeflectionScale(support);
+            EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=(int)Math.Round(cal),UseExplicitDir=true,AtBreach=double.IsFinite(wallReach),IsSolidBlock=IsSolidBlockPlate(root,plate,vuid),Pos=holePosW,Dir=inwardW,DepthMm=buckleDepth,RadiusM=buckleR,Q=Math.Clamp(ratio*0.5,0.45,1.0),ThicknessMm=localThMm,Backing=backing});
         }
         ApplyBreachInternalDamage(t,vuid,hitW,inwardW,rHole,cal,breachCapMm,localThMm,e,breachedVehicles);
 
+        var area=BlastSkin.Surface(sm,side,tg.AppliedBroken,SideOps.ToMat4(tf.localToWorldMatrix));
         sw.Stop();
-        Plugin.Info($"[HOLE] vuid={vuid} side={SideName(side)} R={rHole:0.00}m localTh={localThMm:0.0}mm punched={punched} tris remaining={remTris}/{totTris} curled={movedVerts.Count}{(topoChanged?" subdiv":"")} ms={sw.Elapsed.TotalMilliseconds:0.0}");
+        string costs=sw.Elapsed.TotalMilliseconds<12?"":$" refine={refineMs:0.0} cut+debris={cutMs-refineMs:0.0} curl+normals={curlMs-cutMs:0.0} upload={meshMs-curlMs:0.0} support+damage={sw.Elapsed.TotalMilliseconds-meshMs:0.0}";
+        Plugin.Info($"[HOLE] vuid={vuid} side={SideName(side)} R={rHole:0.00}m tear={tear:0.00}m minTear={cutBacking?.MinTear(rHole)??tear:0.00}m backing={support:0.00} area={area.Remaining:0.000}/{area.Total:0.000}m2 localTh={localThMm:0.0}mm punched={punched} tris remaining={remTris}/{totTris} curled={movedVerts.Count}{(topoChanged?" subdiv":"")} ms={sw.Elapsed.TotalMilliseconds:0.0}{costs}");
 
-        // Collapse shattered thin/small plates when >78% of triangles are gone; never vanish a thick main hull/turret.
-        if(totTris>0&&remTris<totTris*0.22&&(totTris<180||localThMm<=25.0||remTris<60))
+        if(area.Collapses(localThMm,support))
         {
             var h=new Hit{T=t,Comp=comp,Vuid=vuid,Pos=hitW,Normal=nrmW,Dir=inwardW,CalibreMm=(int)Math.Round(cal)};
             if(side==PlateSide.Whole)led.ForceBreak(root,vuid,PlateSide.Whole);
@@ -548,6 +674,7 @@ public sealed partial class Runtime
         if(depth<0.5)return;
         double r=DentMath.BlastRadiusM(BlastMath.Radius(p.BlastRadiusPer100mm.Value,e.Calibre),p.BlastRadiusFactor.Value);
         double th=QuickThicknessMm(x.T.Root,x.Comp,x.Vuid);
+        if(string.Equals(e.Kind,"heat",StringComparison.OrdinalIgnoreCase))(depth,r)=BlastSkin.HeatDent(depth,r,e.Calibre,0);
         bool direct=IsDirectSnap(e,x.T.Root,x.Vuid);
         EnqueueDent(new DentReq{T=x.T,Comp=x.Comp,Vuid=x.Vuid,Side=side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=e.Calibre,UseExplicitDir=direct,Pos=direct?e.SnapHitPos:e.Pos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=th});
     }
@@ -596,7 +723,7 @@ public sealed partial class Runtime
             }
         },BreakPipeline.CellOrder);
         foreach(var f in failed)Plugin.Warn($"[BREAK] cell step {f.Step} failed: {f.Error}");
-        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,0.45,j.BlastPos,j.HasBlast));
         Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
         Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:false,j.H.Pos,0.45,j.BlastPos,j.HasBlast));
         Safe("debris",()=>SpawnDebris(j));
@@ -665,7 +792,7 @@ public sealed partial class Runtime
             var l=plate.WorldToStructureSpace(tr.position);
             int c=j.PC.Plan.CellOfPoint(new V3(l.x,l.y,l.z));
             if(c<0||!j.Cells!.Contains(c))continue;
-            tr.gameObject.SetActive(false);hiddenDecals.Add(tr.gameObject);n++;
+            if(RetireImpactMark(tr))n++;
         }
         if(n>0||Plugin.Instance.DetailedLogging.Value)
             Plugin.Info($"[BREAK] vuid={j.Vuid} cells: {n} decal(s) hidden");

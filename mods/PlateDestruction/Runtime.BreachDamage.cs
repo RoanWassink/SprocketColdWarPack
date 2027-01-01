@@ -68,7 +68,9 @@ public sealed partial class Runtime
                 if(owner==null||owner.WasCollected||pool==null||!pool.Alive)continue;
 
                 string tn=ClassName(owner);
-                if(tn is "TrackAssembly" or "WheelMount" or "WheelArray" or "Axle" or "AxleRod" or "Suspension" or "DriveSprocket" or "IdlerWheel")
+                // Carousel maps its own damage geometry onto the turret basket. Its
+                // transform is not a suitable proxy for the ammunition inside.
+                if(tn is "TurretBasket" or "TrackAssembly" or "WheelMount" or "WheelArray" or "Axle" or "AxleRod" or "Suspension" or "DriveSprocket" or "IdlerWheel")
                     continue;
 
                 bool isCrew=owner.TryCast<CrewSeat>()!=null;

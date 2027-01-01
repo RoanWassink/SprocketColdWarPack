@@ -28,6 +28,9 @@ internal static class CassetteComposerPanel
     private static string ShareDirectory=>Path.Combine(Paths.ConfigPath,"sprocket.expandedballistics.cassettes-share");
     private static readonly UnityEngine.Color UnavailableTint=new(.435f,.408f,.341f,1); // #6f6857, the kit disabled tone (as the shell editor)
     private static readonly string[] AngleLabels={"0°","30°","60°"},SideLabels={"With tilt","Against tilt"},DirectionLabels={"Up","Down","Left","Right"};
+    private static (IntPtr Plate,string? Name) flowTarget;
+    private static bool parallel;
+    private static bool savedPlane;
 
     // ---------------- lifecycle ----------------
     /// <summary>Per frame from <see cref="DamageFeedBehaviour"/>: lazy panel/keybind setup, and the target plate while open (4×/s).</summary>
@@ -100,6 +103,7 @@ internal static class CassetteComposerPanel
         FitToScreen();
         try{model??=CreateModel();}
         catch(Exception ex){panel?.SetStatus("Composer unavailable: "+ex.Message,StatusKind.Error);Warn(ex.ToString());return;}
+        flowTarget=default;parallel=savedPlane=false;
         ScanUsage();model.ResetApplyChoice();model.Invalidate();
         var target=ReadTarget(out var unavailable);model.SetTarget(target,unavailable);
         if(target!=null&&CompositePlate.IsCassette(target.MaterialId)&&model.LoadFromMaterial(target.MaterialId))Status();
@@ -184,7 +188,13 @@ internal static class CassetteComposerPanel
             // 0.22.80: without a selection the note advises to select the front (Convert to layers then follows it to the back, or to the Thickness).
             if(selected==0&&storedFront==null&&layerSnapshot!=null)frontNote=(string.IsNullOrEmpty(frontNote)?"":frontNote+". ")+LayerFaces.SelectFrontAdvice.TrimEnd('.');
             // 0.22.82: the mark [Solid block] (mesh name, cached 1 s) and the plate as a closed shape (from the gated snapshot, once per content signature).
-            var solidMark=composite&&CompositePlate.IsSolidBlock(RuntimeLayerFaces.MeshName(plate));
+            var meshName=composite?RuntimeLayerFaces.MeshName(plate):null;
+            var solidMark=CompositePlate.IsSolidBlock(meshName);
+            if(flowTarget!=(plate.Pointer,meshName))
+            {
+                flowTarget=(plate.Pointer,meshName);
+                parallel=savedPlane=SolidLayerPlane.Read(meshName)!=null;
+            }
             SolidTargetInfo? solid=null;
             try{if(layerSnapshot!=null)solid=SolidInfo(plate.Pointer,layerSnapshot);}catch(Exception ex){Warn("Solid shape unavailable: "+ex.Message);}
             var target=new ComposerTarget(name,faces,id,label,composite,faces>0?min:0,max,VehicleDateKey(plate),KnownMaterial(plate,id),
@@ -432,15 +442,17 @@ internal static class CassetteComposerPanel
         }
         var table=body.Stack(3);
         table.Label("PROTECTION / selected angle",TextStyle.Section);
-        // One aligned table, four threats: the unconditional runtime mean.
+        // The composer gives a stable reference for comparing recipes.
         table.Table(()=>ProtectionMetrics)
             .Column("RHA comparison",i=>ProtectionTable.Metrics[i],ColumnWidth.Fill(2f),CellAlign.Left)
-            .Column("longRod",i=>ProtectionCell(ProtectionThreat.LongRod,i),ColumnWidth.Fill(),CellAlign.Right)
+            .Column("APFSDS ref.",i=>ProtectionCell(ProtectionThreat.LongRod,i),ColumnWidth.Fill(),CellAlign.Right)
             .Column("fullBoreKE",i=>ProtectionCell(ProtectionThreat.FullBoreKE,i),ColumnWidth.Fill(),CellAlign.Right)
             .Column("jet",i=>ProtectionCell(ProtectionThreat.Jet,i),ColumnWidth.Fill(),CellAlign.Right)
             .Column("hesh",i=>ProtectionCell(ProtectionThreat.Hesh,i),ColumnWidth.Fill(),CellAlign.Right)
             .Zebra().RowTooltip(i=>i==0?"Equivalent mm RHA along the shot path.":i==1?"Compared with solid RHA of the same thickness.":"Compared with solid RHA of the same weight per square metre.");
         table.Label(ProtectionTable.Legend,TextStyle.Small).Colour("#b8ad94");
+        table.Label("APFSDS reference uses a 20 mm core at 1,600 m/s and 600 mm penetration. Actual hits use the incoming dart.",TextStyle.Small)
+            .Wrap().VisibleWhen(()=>RuntimeGroupedProtection.ProjectileDependentComposites);
         // 0.22.19: the explanation of with/against only shows when a layer is tilted (otherwise there is nothing to explain).
         table.Label(()=>model?.TableNote??"",TextStyle.Small).Wrap().VisibleWhen(()=>!string.IsNullOrEmpty(model?.TableNote));
         // Four mean series stay within the Kit limit.
@@ -479,12 +491,25 @@ internal static class CassetteComposerPanel
         a.Label("Fill to wall follows the real host wall; curved walls are linear between corners.",TextStyle.Small).Wrap().VisibleWhen(()=>model?.FillToWall==true);
         // 0.22.71: one choice at a time; the button Apply below applies the recipe and then does what is chosen. Choosing changes nothing on the plate.
         var choice=a.Stack(4);
-        choice.Label("Apply also does",TextStyle.Small);
+        choice.Label("Construction",TextStyle.Small);
         for(int r=0;r<(CassetteComposerModel.ApplyChoiceLabels.Length+2)/3;r++) // 0.22.82: four rows (Solid block is the tenth choice)
         {
             int from=r*3;var labels=CassetteComposerModel.ApplyChoiceLabels.Skip(from).Take(3).ToArray();
             choice.Segmented(labels,()=>{var chosen=(int)(model?.ApplyChoice??0);return chosen>=from&&chosen<from+3?chosen-from:-1;},i=>model?.SetApplyChoice(from+i)).Tooltip(()=>model?.ApplyChoiceHelp??"");
         }
+        var flow=choice.Stack(4);
+        flow.VisibleWhen(()=>model?.ApplyChoice==ComposerApplyChoice.SolidBlock);
+        flow.Label("Layer direction for APFSDS",TextStyle.Small);
+        flow.Segmented(new[]{"Follow surface","Parallel to face"},()=>parallel?1:0,i=>parallel=i==1);
+        flow.Label(()=>!parallel?"For cast shapes, layers follow the surface where the dart enters.":
+            savedPlane?"The saved direction stays in place. Select one new front face to change it.":
+            "Select one front face. Layers run parallel to it, even inside a wedge. Check the stripes after applying.",TextStyle.Small).Wrap();
+        choice.Canvas(ConstructionPreview.Height,d=>
+        {
+            var size=d.Size;
+            ConstructionPreview.Draw(new PainterSink(d),ConstructionPreview.Mode.From(model,parallel),size.x,size.y);
+        }).Version(()=>ConstructionPreview.Mode.From(model,parallel).Key)
+            .Tooltip("The example layers show how the armour fits this shape. See Cross-section for the layers in your recipe.");
         choice.Label(()=>model?.ApplyChoiceHelp??"",TextStyle.Small).Wrap().Colour("#b8ad94");
         var actions=c.Footer("Apply");
         var row2=actions.Row(8);
@@ -692,7 +717,7 @@ internal static class CassetteComposerPanel
     private static LineChart AngleChart(Stack parent)
     {
         return parent.LineChart(240)
-            .Series("longRod mean (game)",()=>AnglePoints(ProtectionThreat.LongRod,true),UiKit.Colour(KeHex))
+            .Series("APFSDS reference",()=>AnglePoints(ProtectionThreat.LongRod,true),UiKit.Colour(KeHex))
             .Series("fullBoreKE mean (game)",()=>AnglePoints(ProtectionThreat.FullBoreKE,true),UiKit.Colour(FullBoreHex))
             .Series("jet mean (game)",()=>AnglePoints(ProtectionThreat.Jet,true),UiKit.Colour(HeatHex))
             .Series("hesh mean (game)",()=>AnglePoints(ProtectionThreat.Hesh,true),UiKit.Colour(HeshHex))
@@ -709,7 +734,7 @@ internal static class CassetteComposerPanel
         var size=d.Size;
         CassetteSectionDrawing.Draw(new PainterSink(d),model??throw new InvalidOperationException("Composer model missing."),size.x,size.y);
     }
-    private sealed class PainterSink:ISectionSink
+    internal sealed class PainterSink:ISectionSink
     {
         private readonly Painter p;
         internal PainterSink(Painter painter){p=painter;}
@@ -767,7 +792,8 @@ internal static class CassetteComposerPanel
             {
                 var converts=model.Converts;
                 if(converts?!CanConvertMeshAction():!CanMeshAction()){panel.SetStatus(converts?"Select an add-on plate in the vehicle designer.":"Select a composite plate in the vehicle designer.",StatusKind.Warning);return;}
-                var solidOk=RuntimeCompositePlateEdit.TrySolidBlock(tracked!,recipe,converts,out var solidMessage);
+                if(tracked!.Component==null||tracked.Component.Pointer!=flowTarget.Plate){panel.SetStatus("Select the plate again.",StatusKind.Warning);return;}
+                var solidOk=RuntimeCompositePlateEdit.TrySolidBlock(tracked!,recipe,converts,out var solidMessage,parallel);
                 try{tracked?.RequestRedraw();}catch(Exception){}
                 if(solidOk){used.Add(recipe);model.Invalidate();nextTarget=0;}
                 panel.SetStatus(solidMessage,solidOk?StatusKind.Success:StatusKind.Warning);

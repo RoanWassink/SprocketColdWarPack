@@ -12,8 +12,9 @@ public sealed partial class Runtime
     private enum DentSrc{Kin,Blast,Test}
     private sealed class DentReq
     {
+        internal BackingSamples? Backing;
         internal Tracked T=null!;internal VehicleComponent Comp=null!;internal int Vuid;internal PlateSide Side;internal DentSrc Src;
-        internal DentStyle Style;internal int CalibreMm;internal bool IsNonDestructible,UseExplicitDir,IsSolidBlock;internal double BlastDmg,DamageScale=1.0;
+        internal DentStyle Style;internal int CalibreMm;internal bool IsNonDestructible,UseExplicitDir,IsSolidBlock,AtBreach,Heat;internal double BlastDmg,DamageScale=1.0;
         internal Vector3 Pos,Dir;internal double DepthMm,RadiusM,Q,EnergyMJ,ThicknessMm;
     }
     private sealed class DebrisItem
@@ -348,7 +349,7 @@ public sealed partial class Runtime
 
         bool hasTunnel=tunnelSpanM>=0.002;
         var tunSpec=new ChannelTunnelSpec(center,innerCenter,punchAxis,outerNormal,innerNormal,rHoleLocal,raggedAmp,seed,outerCrownLocal,innerCrownLocal,depthRoughness);
-        bool darkBoreOk=hasTunnel&&SpawnDarkBoreTunnel(t.Root,tf,tunSpec);
+        bool darkBoreOk=hasTunnel&&SpawnDarkBoreTunnel(t.Root,tg,side,tf,tunSpec);
         var hev=new HoleEvent
         {
             Center=center,Normal=outerNormal,BlastLocal=blastLocal,ShotDir=punchAxis,
@@ -386,9 +387,9 @@ public sealed partial class Runtime
         if(movedVerts.Count>0)
             SmartNormals.Compute(sm,movedVerts,p.SmoothAngleDeg.Value,c=>tg.AppliedBroken.Contains(c));
 
-        SpawnPenetrationGlowRing(t.Root,tf,sc,glowEntryCenter,punchAxis,entryOutN,rHoleLocal,raggedAmp,outerCrownLocal,kind,energyMJ);
+        SpawnPenetrationGlowRing(t.Root,tg,side,tf,sc,glowEntryCenter,punchAxis,entryOutN,rHoleLocal,raggedAmp,outerCrownLocal,kind,energyMJ);
         if(innerCrownLocal.HasCrown&&tunnelSpanM>=0.05)
-            SpawnPenetrationGlowRing(t.Root,tf,sc,innerCenter,punchAxis,innerNormal,rHoleLocal,raggedAmp,innerCrownLocal,PenetrationHoleKind.ExitBlowout,energyMJ*0.65);
+            SpawnPenetrationGlowRing(t.Root,tg,side,tf,sc,innerCenter,punchAxis,innerNormal,rHoleLocal,raggedAmp,innerCrownLocal,PenetrationHoleKind.ExitBlowout,energyMJ*0.65);
 
         foreach(var ltg in set.Targets)
         {
@@ -418,6 +419,14 @@ public sealed partial class Runtime
 
     private void EnqueueDent(DentReq req)
     {
+        // A queued buckle belongs to the struck plate, even if the vehicle moves
+        // or the turret rotates between the impact and the mesh update.
+        if(req.AtBreach)
+        {
+            var tf=req.Comp.transform;
+            req.Pos=tf.InverseTransformPoint(req.Pos);
+            req.Dir=tf.InverseTransformDirection(req.Dir);
+        }
         for(int i=0;i<dentQueue.Count;i++)
         {
             var old=dentQueue[i];
@@ -480,6 +489,7 @@ public sealed partial class Runtime
         if(depth<0.5)return;
         double r=DentMath.BlastRadiusM(BlastMath.Radius(p.BlastRadiusPer100mm.Value,e.Calibre),p.BlastRadiusFactor.Value);
         double th=QuickThicknessMm(x.T.Root,x.Comp,x.Vuid);
+        if(string.Equals(e.Kind,"heat",StringComparison.OrdinalIgnoreCase))(depth,r)=BlastSkin.HeatDent(depth,r,e.Calibre,0);
         bool direct=IsDirectSnap(e,x.T.Root,x.Vuid);
         EnqueueDent(new DentReq{T=x.T,Comp=x.Comp,Vuid=x.Vuid,Side=x.Side,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=e.Calibre,UseExplicitDir=direct,Pos=direct?e.SnapHitPos:e.Pos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=th});
     }
@@ -495,7 +505,9 @@ public sealed partial class Runtime
         if(depth<1.0)return;
         double r=DentMath.BlastRadiusM(BlastMath.Radius(p.BlastRadiusPer100mm.Value,e.Calibre),p.BlastRadiusFactor.Value);
         bool direct=IsDirectSnap(e,t.Root,vuid);
-        EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=PlateSide.Whole,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=e.Calibre,IsNonDestructible=true,UseExplicitDir=direct,BlastDmg=dmg,DamageScale=damageScale,Pos=direct?e.SnapHitPos:e.Pos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=thicknessMm});
+        bool heat=string.Equals(e.Kind,"heat",StringComparison.OrdinalIgnoreCase);
+        if(heat)(depth,r)=BlastSkin.HeatDent(depth,r,e.Calibre,0);
+        EnqueueDent(new DentReq{T=t,Comp=comp,Vuid=vuid,Side=PlateSide.Whole,Src=DentSrc.Blast,Style=DentStyle.Blast,CalibreMm=e.Calibre,IsNonDestructible=true,Heat=heat,UseExplicitDir=direct,BlastDmg=dmg,DamageScale=damageScale,Pos=direct?e.SnapHitPos:e.Pos,Dir=BlastPushDir(e),DepthMm=depth,RadiusM=r,Q=q,ThicknessMm=thicknessMm});
     }
     private void TestDent()
     {
@@ -623,13 +635,13 @@ public sealed partial class Runtime
         }
         if(doSubdiv&&p.SubdivEnabled.Value)
         {
-            double rMax=h.RadiusM+h.CurlWidthM*0.75;
+            double rMax=(h.Backing?.MaxTear(h.RadiusM)??h.RadiusM)+h.CurlWidthM*0.75;
             int passes=Math.Min(p.SubdivMaxPasses.Value,tg.IsLow?3:p.SubdivMaxPasses.Value);
             double core=Math.Max(0.036/tg.Scale,p.SubdivCoreEdgeM.Value/tg.Scale);
-            int added=LocalSubdiv.RefineGraded(sm,h.Center,rMax,h.Normal,DentMath.NormalReach(rMax),p.SubdivTargetEdgeM.Value/tg.Scale,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk);
+            int added=LocalSubdiv.RefineGraded(sm,h.Center,rMax,h.Normal,Math.Min(h.MaxNormalM,DentMath.NormalReach(rMax)),p.SubdivTargetEdgeM.Value/tg.Scale,core,passes,p.SubdivMaxVertices.Value,h.Side,isBrk);
             if(added>0){topoChanged=true;tg.Accel.Invalidate();}
         }
-        int hp2=HolePunch.Punch(sm,h.Center,h.Normal,h.RadiusM,h.Side,h.HoleId,tg.AppliedBroken,h.Seed,out remTris,out totTris);
+        int hp2=HolePunch.Punch(sm,h.Center,h.Normal,h.RadiusM,h.Side,h.HoleId,tg.AppliedBroken,h.Seed,out remTris,out totTris,h.MaxNormalM,h.Backing);
         if(hp2>0)topoChanged=true;
         tg.AppliedBroken.Add(h.HoleId);
         if(sm.FlatTriCell!=null)
@@ -637,7 +649,7 @@ public sealed partial class Runtime
         if(h.CurlDepthM>0&&h.CurlWidthM>0)
         {
             var curlSet=new HashSet<int>{h.HoleId};
-            int curled=TearCurl.Apply(sm,curlSet,c=>tg.AppliedBroken.Contains(c),h.BlastLocal,h.CurlDepthM,h.CurlWidthM,tg.ThicknessMm/1000.0,sm.MaxDepthM,h.Seed,movedVerts);
+            int curled=TearCurl.Apply(sm,curlSet,c=>tg.AppliedBroken.Contains(c),h.BlastLocal,h.CurlDepthM,h.CurlWidthM,tg.ThicknessMm/1000.0,sm.MaxDepthM,h.Seed,movedVerts,h.Backing);
             if(curled>0)topoChanged=true;
         }
     }
@@ -755,6 +767,12 @@ public sealed partial class Runtime
     {
         var p=Plugin.Instance;if(!p.DentEnabled.Value)return;
         if(r.Comp==null||r.Comp.WasCollected||!tracked.ContainsKey(r.T.Pointer))return;
+        if(r.AtBreach)
+        {
+            var tf=r.Comp.transform;
+            r.Pos=tf.TransformPoint(r.Pos);
+            r.Dir=tf.TransformDirection(r.Dir);
+        }
         long root=r.T.Root;
         if(led.IsGone(root,r.Vuid)||led.IsBroken(root,r.Vuid,r.Side)||(r.Side!=PlateSide.Whole&&State.IsSideBroken(root,r.Vuid,r.Side)))return;
         Plans.TryGetValue((root,r.Vuid),out var plan);
@@ -794,6 +812,7 @@ public sealed partial class Runtime
                 if(tg.Events.Count>=MaxDentEvents){if(!set.CapWarned){set.CapWarned=true;Plugin.Warn($"[DENT] vuid={r.Vuid}: {MaxDentEvents} dents recorded on '{tg.Name}'; further dents are applied but not replayed after a tear-off.");}}
                 else tg.Events.Add(ev);
                 MeshOps.Upload(tg,topoChanged);
+                if(glowRings.Count+boreMeshes.Count>0)Safe("dent details",()=>DentDetails(tg,ev));
             }
         }
         string src=r.Src==DentSrc.Kin?"kin":r.Src==DentSrc.Blast?"blast":"test";
@@ -804,6 +823,59 @@ public sealed partial class Runtime
             SnapMarksFor(root,r.Comp,r.Vuid);
             QueueMarkSweep(root,r.Comp,r.Vuid);
         }
+    }
+
+    // Blast occlusion and backing must both ignore missing triangles and broken mirror halves.
+    private (Transform Transform,V3[] Vertices,int[] Tris,int Version,TriAccel Accel,Func<int,bool>? Alive)?
+        PlateSurface(long root,PlateEntry pe)
+    {
+        Transform? otf=null;V3[]? ov=null;int[]? ot=null;int over=0;TriAccel? oacc=null;Func<int,bool>? ook=null;
+        if(dents.TryGetValue((root,pe.Vuid),out var oset))
+        {
+            var otg=oset.Targets.FirstOrDefault(x=>!x.IsLow&&x.Mesh!=null&&x.Filter!=null)??oset.Targets.FirstOrDefault(x=>x.Mesh!=null&&x.Filter!=null);
+            if(otg!=null&&otg.Mesh!=null&&otg.Filter!=null)
+            {
+                otf=otg.Filter.transform;ov=otg.Mesh.FlatBasis;ot=otg.Mesh.FlatTris;over=otg.Mesh.TopologyVersion;oacc=otg.Accel;
+                var otcl=otg.Mesh.FlatTriCell;var ots=otg.Mesh.FlatTriSide;
+                bool brkCell=otg.AppliedBroken.Count>0&&otcl!=null;
+                bool brkSide=State.AnySideBroken(root,pe.Vuid)&&ots!=null;
+                if(brkCell||brkSide)
+                {
+                    int ovuid=pe.Vuid;var ab=otg.AppliedBroken;
+                    ook=ti=>
+                    {
+                        if(brkCell&&ti<otcl!.Length&&ab.Contains(otcl[ti]))return false;
+                        if(brkSide&&ti<ots!.Length&&State.IsSideBroken(root,ovuid,(PlateSide)ots[ti]))return false;
+                        return true;
+                    };
+                }
+            }
+        }
+        if(oacc==null)
+        {
+            MeshFilter? of=null;Mesh? om=null;
+            try
+            {
+                of=pe.Plate.lowDetailRenderer?.Filter;
+                om=of==null?null:of.sharedMesh;
+                if(om==null||!om.isReadable||om.vertexCount==0)
+                {
+                    of=pe.Plate.highDetailRenderer?.Filter;
+                    om=of==null?null:of.sharedMesh;
+                }
+            }catch{return null;}
+            if(of==null||om==null||!om.isReadable||om.vertexCount==0)return null;
+            IntPtr omPtr=om.Pointer;
+            if(pe.OccAccel==null||pe.OccMeshPtr!=omPtr||pe.OccVerts==null||pe.OccTris==null)
+            {
+                pe.OccFilter=of;pe.OccMeshPtr=omPtr;
+                pe.OccVerts=MeshOps.Verts(om);pe.OccTris=MeshOps.Tris(om);
+                pe.OccAccel=new TriAccel();
+            }
+            otf=of.transform;ov=pe.OccVerts;ot=pe.OccTris;over=0;oacc=pe.OccAccel;
+        }
+        if(otf==null||ov==null||ot==null||oacc==null)return null;
+        return (otf,ov,ot,over,oacc,ook);
     }
 
     private bool IsBlastOccluded(Tracked t,int targetVuid,Vector3 blastW,Vector3 targetW)
@@ -825,52 +897,8 @@ public sealed partial class Runtime
             }
             if(!hitsBounds)continue;
 
-            Transform? otf=null;V3[]? ov=null;int[]? ot=null;int over=0;TriAccel? oacc=null;Func<int,bool>? ook=null;
-            if(dents.TryGetValue((root,pe.Vuid),out var oset))
-            {
-                var otg=oset.Targets.FirstOrDefault(x=>!x.IsLow&&x.Mesh!=null&&x.Filter!=null)??oset.Targets.FirstOrDefault(x=>x.Mesh!=null&&x.Filter!=null);
-                if(otg!=null&&otg.Mesh!=null&&otg.Filter!=null)
-                {
-                    otf=otg.Filter.transform;ov=otg.Mesh.FlatBasis;ot=otg.Mesh.FlatTris;over=otg.Mesh.TopologyVersion;oacc=otg.Accel;
-                    var otcl=otg.Mesh.FlatTriCell;var ots=otg.Mesh.FlatTriSide;
-                    bool brkCell=otg.AppliedBroken.Count>0&&otcl!=null;
-                    bool brkSide=State.AnySideBroken(root,pe.Vuid)&&ots!=null;
-                    if(brkCell||brkSide)
-                    {
-                        int ovuid=pe.Vuid;var ab=otg.AppliedBroken;
-                        ook=ti=>
-                        {
-                            if(brkCell&&ti<otcl!.Length&&ab.Contains(otcl[ti]))return false;
-                            if(brkSide&&ti<ots!.Length&&State.IsSideBroken(root,ovuid,(PlateSide)ots[ti]))return false;
-                            return true;
-                        };
-                    }
-                }
-            }
-            if(oacc==null)
-            {
-                MeshFilter? of=null;Mesh? om=null;
-                try
-                {
-                    of=pe.Plate.lowDetailRenderer?.Filter;
-                    om=of==null?null:of.sharedMesh;
-                    if(om==null||!om.isReadable||om.vertexCount==0)
-                    {
-                        of=pe.Plate.highDetailRenderer?.Filter;
-                        om=of==null?null:of.sharedMesh;
-                    }
-                }catch{continue;}
-                if(of==null||om==null||!om.isReadable||om.vertexCount==0)continue;
-                IntPtr omPtr=om.Pointer;
-                if(pe.OccAccel==null||pe.OccMeshPtr!=omPtr||pe.OccVerts==null||pe.OccTris==null)
-                {
-                    pe.OccFilter=of;pe.OccMeshPtr=omPtr;
-                    pe.OccVerts=MeshOps.Verts(om);pe.OccTris=MeshOps.Tris(om);
-                    pe.OccAccel=new TriAccel();
-                }
-                otf=of.transform;ov=pe.OccVerts;ot=pe.OccTris;over=0;oacc=pe.OccAccel;
-            }
-            if(otf==null||ov==null||ot==null||oacc==null)continue;
+            if(PlateSurface(root,pe) is not {} surface)continue;
+            var (otf,ov,ot,over,oacc,ook)=surface;
             try
             {
                 float oSc=MeanScale(otf);
@@ -914,7 +942,9 @@ public sealed partial class Runtime
                 away=VM.Norm(new V3(dirL.x,dirL.y,dirL.z),new V3(0,-1,0));
                 shotDirL=away;
                 var o=tf.InverseTransformPoint(r.Pos-dirW*0.25f);
-                if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,new V3(o.x,o.y,o.z),away,0.75/sc,ok,out double dist,out normal,out _))
+                // The original face was just removed. A new ray through the hole can select a different wall.
+                if(r.AtBreach){center=posV;normal=away;}
+                else if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,new V3(o.x,o.y,o.z),away,0.75/sc,ok,out double dist,out normal,out _))
                 {
                     center=VM.Add(new V3(o.x,o.y,o.z),VM.Mul(away,dist));
                 }
@@ -963,7 +993,7 @@ public sealed partial class Runtime
         normal=DentMath.Orient(normal,away);
         double probeSpanMm=0;
         bool edgeOn=false;
-        if(!r.IsSolidBlock)
+        if(!r.IsSolidBlock&&!r.AtBreach)
         {
             var probeDir=r.Style==DentStyle.ExitBlowout?VM.Mul(normal,-1.0):normal;
             if(tg.Accel.RayFirst(sm.FlatBasis,sm.FlatTris,sm.TopologyVersion,VM.Add(center,VM.Mul(probeDir,0.002/sc)),probeDir,6.0/sc,ok,out double bdist,out _,out _))
@@ -991,6 +1021,7 @@ public sealed partial class Runtime
                 useDmg=Math.Min(useDmg,realDmg);
             }
             depthMm=BlastBreachMath.RealisticBlastDentDepthMm(useDmg,localThMm,p.BlastStrengthPerMm.Value,p.DefaultPlateStrength.Value,p.HullTurretBlastScale.Value,p.BlastMaxDepthMm.Value,out effQ);
+            if(r.Heat)depthMm=Math.Min(depthMm,r.DepthMm);
             if(edgeOn){depthMm*=0.15;if(how.Length==0)how=$"(edge-on rim span={probeSpanMm:0}mm)";}
             if(depthMm<1.0){how=$"(local {localThMm:0.0}mm too thick for blast depth)";return 0;}
         }
@@ -1005,13 +1036,14 @@ public sealed partial class Runtime
         double depthLocal=depthMm/1000.0/sc;
         double thickLocal=localThMm/1000.0/sc;
         uint seed=unchecked((uint)r.Vuid*7919u+(uint)(++dentSeq)*2654435761u);
-        ev=new DentEvent(center,normal,depthLocal,radiusLocal,r.Side,style,shotDirL,thickLocal,p.CraterLipRatio.Value,p.BlastBuckling.Value,seed);
+        double wallReach=r.AtBreach?BlastSkin.WallReach(localThMm,sc):double.PositiveInfinity;
+        ev=new DentEvent(center,normal,depthLocal,radiusLocal,r.Side,style,shotDirL,thickLocal,p.CraterLipRatio.Value,p.BlastBuckling.Value,seed,wallReach){Backing=r.Backing};
 
         Func<int,bool>? isBrokenCell=tg.AppliedBroken.Count>0?c=>tg.AppliedBroken.Contains(c):null;
         if(!tg.IsLow&&p.SubdivEnabled.Value)
         {
             SubdivStretch(ev,out var sDir,out double sLen);
-            int added=LocalSubdiv.RefineGraded(sm,center,radiusLocal,normal,DentMath.NormalReach(radiusLocal),p.SubdivTargetEdgeM.Value/sc,p.SubdivCoreEdgeM.Value/sc,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,r.Side,isBrokenCell,sDir,sLen);
+            int added=LocalSubdiv.RefineGraded(sm,center,radiusLocal,normal,Math.Min(wallReach,DentMath.NormalReach(radiusLocal)),p.SubdivTargetEdgeM.Value/sc,p.SubdivCoreEdgeM.Value/sc,p.SubdivMaxPasses.Value,p.SubdivMaxVertices.Value,r.Side,isBrokenCell,sDir,sLen);
             if(added>0){topologyChanged=true;tg.Accel.Invalidate();}
         }
 

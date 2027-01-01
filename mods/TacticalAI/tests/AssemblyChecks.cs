@@ -50,7 +50,7 @@ public static class AssemblyChecks
         using var asm = AssemblyDefinition.ReadAssembly(dllPath, readerParams);
         var mod = asm.MainModule;
 
-        Require(asm.Name.Version == new Version(0, 1, 5, 0), "Assembly version is 0.1.5.0", ref passed);
+        Require(asm.Name.Version == new Version(0, 1, 6, 0), "Assembly version is 0.1.6.0", ref passed);
 
         var pluginType = mod.GetType("SprocketTacticalAI.Plugin");
         Require(pluginType != null, "Plugin type exists", ref passed);
@@ -58,7 +58,7 @@ public static class AssemblyChecks
         var pluginAttr = pluginType!.CustomAttributes.SingleOrDefault(a => a.AttributeType.Name == "BepInPlugin");
         Require(pluginAttr != null, "BepInPlugin attribute present", ref passed);
         Require((string)pluginAttr!.ConstructorArguments[0].Value == "sprocket.tacticalai", "Plugin GUID is sprocket.tacticalai", ref passed);
-        Require((string)pluginAttr.ConstructorArguments[2].Value == "0.1.5", "Plugin version attribute is 0.1.5", ref passed);
+        Require((string)pluginAttr.ConstructorArguments[2].Value == "0.1.6", "Plugin version attribute is 0.1.6", ref passed);
 
         var depAttrs = pluginType.CustomAttributes.Where(a => a.AttributeType.Name == "BepInDependency").ToList();
         Require(depAttrs.Count == ExpectedSoftDeps.Length, $"Declares {ExpectedSoftDeps.Length} soft dependencies", ref passed);
@@ -106,6 +106,17 @@ public static class AssemblyChecks
         bool anyMoveOrderConstructed = ctrlType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i =>
             i.OpCode == OpCodes.Newobj && i.Operand is MethodReference mr && mr.DeclaringType.Name == "MoveToPositionOrder");
         Require(!anyMoveOrderConstructed, "TacticalAiController drives via MoveToPositionTask without MoveToPositionOrder cancellation conflict", ref passed);
+
+        // Regression guard (0.1.6): CommanderAI.FireMode is ignored by FireWhenAimedGunnerAITask, so
+        // ApplyGunnerTriggerGate MUST physically clear/park GunnerAI.currentTask via GunnerAI.ClearTask()!
+        var gateMethod = ctrlType.Methods.SingleOrDefault(m => m.Name == "ApplyGunnerTriggerGate");
+        Require(gateMethod != null && gateMethod.HasBody, "ApplyGunnerTriggerGate body exists", ref passed);
+        bool callsGunnerClearTask = gateMethod!.Body.Instructions.Any(i =>
+            (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt)
+            && i.Operand is MethodReference mr
+            && mr.DeclaringType.Name == "GunnerAI"
+            && mr.Name == "ClearTask");
+        Require(callsGunnerClearTask, "ApplyGunnerTriggerGate invokes GunnerAI.ClearTask() to block obstructed shots", ref passed);
 
         // Static Interop Callability Check:
         // - span (GetPinnableReference)

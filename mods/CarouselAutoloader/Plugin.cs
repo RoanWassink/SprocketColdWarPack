@@ -28,6 +28,7 @@ public sealed class Plugin : BasePlugin
     internal static bool HudRings;
     // 0.2.28 (BESLUITEN 2026-11-03): [Damage] NativeCookoff ("Schakelaar, standaard aan") and [Audio] Enabled.
     internal static bool NativeCookoff = true;
+    internal static ConfigEntry<float> MinimumSpallGrams=null!;
     internal static bool AudioEnabled = true;
     private static string? UnityVersion()
     {
@@ -135,6 +136,9 @@ public sealed class Plugin : BasePlugin
         // 0.2.28: safety switches, both on by default (BESLUITEN 2026-11-03).
         var nativeCookoffEntry=Config.Bind("Damage","NativeCookoff",true,"Carousel basket ammunition can be hit and cook off through the game's damage model (own hit mesh, health pool and fire control). false = the basket keeps the game's own damage behaviour; the carousel autoloader itself keeps working.");
         NativeCookoff=nativeCookoffEntry.Value;
+        MinimumSpallGrams=Config.Bind("Damage","MinimumSpallGrams",10f,new ConfigDescription(
+            "A fragment must weigh at least this much and strike stored ammunition before it can ignite an autoloader. Direct projectile hits still need to strike a round.",
+            new AcceptableValueRange<float>(1f,100f)));
         var audioEnabledEntry=Config.Bind("Audio","Enabled",true,"Own autoloader reload sounds. They use internal Unity audio calls and only run on the Unity version they were made for; on another version they stay off with one Info line. false = no own sound and no internal Unity calls.");
         AudioEnabled=audioEnabledEntry.Value;
         try
@@ -183,6 +187,7 @@ public sealed class Plugin : BasePlugin
         // patches of their own any more; the merged core hooks call them, only while their group is patched.
         try { core.PatchAll(typeof(VehicleLoadIndex)); VehicleLoadIndex.CheckHooks(core.Id); core.PatchAll(typeof(CarouselRuntime)); core.PatchAll(typeof(BustleRuntime)); core.PatchAll(typeof(BustleClearance)); core.PatchAll(typeof(MagazineRefill)); core.PatchAll(typeof(AutoloaderCycle)); core.PatchAll(typeof(CarouselPlayBoundary)); }
         catch (Exception ex) { core.UnpatchSelf(); Log.LogError($"Carousel disabled: {ex}"); return; }
+        LoaderIgnition.Install();
         var damage=new Harmony("sprocket.carousel.native-damage");
         if (!SafetySwitches.PatchNativeDamage(NativeCookoff))
         { CarouselNativeDamage.Available=false; Log.LogInfo("Carousel native cookoff off (config Damage.NativeCookoff = false): the basket keeps the game's own damage behaviour; loading unchanged."); }

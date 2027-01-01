@@ -43,7 +43,11 @@ internal static class ScopeRuntime
     private static void Warn(string area, Exception ex)
     { if (warned.Add(area)) Plugin.Log.LogWarning($"[Gun sights] {area}: {ex.Message}"); }
 
-    internal static void SightChanged(IntPtr sight) => levels.Remove(sight);
+    internal static void SightChanged(IntPtr sight)
+    {
+        levels.Remove(sight);
+        if (state.Sight == sight) { state.Sight = IntPtr.Zero; state.NextStep = 0; }
+    }
 
     internal static void Clear()
     {
@@ -87,7 +91,7 @@ internal static class ScopeRuntime
             if (state.Sight != sight.Pointer || state.VariantId != variant.Id)
             {
                 state.Sight = sight.Pointer; state.VariantId = variant.Id;
-                state.Level = levels.TryGetValue(sight.Pointer, out var saved) ? saved : 0;
+                state.Level = levels.TryGetValue(sight.Pointer, out var saved) ? saved : SightChoices.StartLevel(sight);
             }
             var powers = variant.Magnifications;
             state.Level = Math.Clamp(state.Level, 0, powers.Length - 1);

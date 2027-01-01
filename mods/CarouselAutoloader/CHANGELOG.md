@@ -1,5 +1,13 @@
 # Changelog
 
+## Cold War Pack v1.6.0
+
+### Improvement
+- Taking a hit to an autoloader can now jam or wreck the mechanism without instantly tossing the turret: a round or heavy fragment actually has to strike a stored shell or propellant charge, and empty slots won't explode.
+- A knocked-out loader still holds whatever live rounds were left inside, so follow-up hits can still cook them off, though the same ammo can never detonate twice.
+- You can adjust **Minimum fragment weight (g)** under **Audio & Damage** (10 g by default) for carousels, bustle loaders, assisted racks, revolver drums and belt feeds.
+- Carousels spawned on the ammunition test range show the actual rounds loaded in each slot without modifying your saved blueprint.
+
 ## 0.3.6 - 2026-11-27
 - Fixed carousel ammo counter showing `1` (chambered round only) for T-72, T-80 and 2S38 carousels without a mixed loadout: `AmmoStorageApi.GetStorage` now returns the live native `state.Rack` when `!AmmoLoadoutBridge.HasLoadout(cannon)` instead of failing via `EnsureMixedStorage`. Zero new Harmony targets (41 unchanged).
 

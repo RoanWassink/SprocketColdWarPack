@@ -1265,6 +1265,10 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
         &&!dHe.SkipBlast&&dHe.DamageScale==1.0&&dHe.MaxNonDestructibleDents==3,
         "0.8.2 BlastEffectFilter retains full 1.0 scale & cap 3 for native HE and HESH");
 
+    Check(!DentQueuePolicy.StartDents(false,12.4,4)&&DentQueuePolicy.StartDents(false,1.7,4),
+        "a new buckle waits if impact processing already used the frame budget");
+    Check(DentQueuePolicy.StartDents(true,132.9,4)&&!DentQueuePolicy.StartDents(false,4,double.NaN),
+        "queued dents progress even under sustained impacts and invalid budgets default to 4 ms");
     Check(DentQueuePolicy.ShouldContinueFrame(0,2,99.0,0.5),
         "0.8.2 DentQueuePolicy always processes at least 1 dent per frame even when budget is exceeded");
     Check(DentQueuePolicy.ShouldContinueFrame(1,2,1.5,4.0),
@@ -1626,6 +1630,27 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
     Check(barPunched>0&&leftWall>0&&rightWall>0&&barRem>barTot/2&&barRim!=null&&barRim.Tris.Count>0,
         $"1.0.3 Hollow barrel PunchChannel: leftWall={leftWall} rightWall={rightWall} rem={barRem}/{barTot} rimTris={barRim?.Tris.Count ?? 0}");
 
+    // A one-sided barrel skin like the rendered gun, with no supplied inner tube.
+    int tubeCount=(Rings+1)*Segs;
+    var tube=barVerts.Take(tubeCount).ToArray();
+    var normals=tube.Select(v=>VM.Norm(new V3(v.X,v.Y,0),default)).ToArray();
+    var barrel=new SubdivMesh(tube,normals,null,null,null,null,new[]{barTris.Take(Rings*Segs*6).ToArray()},null,null,null,0.08);
+    barrel.ThickVec=normals.Select(n=>VM.Mul(n,-0.02)).ToList();
+    double depth=CannonMountMath.GashDepth(0.08,0.02);
+    double gash=CannonMountMath.GashRadius(0.08,0.03);
+    LocalSubdiv.RefineGraded(barrel,barEntry,0.1,barDir,depth,0.04,0.014,5,20000,PlateSide.Whole,null);
+    int cut=HolePunch.PunchChannel(barrel,barEntry,barDir,gash,depth,depth,0.1,PlateSide.Whole,barId,new HashSet<int>(),777u,out int remaining,out int total);
+    Check(cut>0&&cut+remaining==total&&Enumerable.Range(0,total).Where(i=>barrel.FlatTriCell![i]==barId)
+        .All(i=>barrel.Basis[barrel.FlatTris[3*i]].X<0),"HE cuts only the near barrel wall");
+    var shell=RimCapBuilder.Build(barrel,c=>c==barId,0.02,barrelShell:true);
+    int walls=(shell!.Tris.Count-3*remaining)/6;
+    Check(walls>4&&Enumerable.Range(0,walls).All(i=>Math.Abs(VM.Len(VM.Sub(shell.Verts[4*i],shell.Verts[4*i+3]))-0.02)<0.001),
+        "each edge of the actual cut joins the 20 mm inside surface");
+    Check(shell.Normals.Count==shell.Verts.Count&&shell.Tris.All(i=>i>=0&&i<shell.Verts.Count)
+        &&shell.Verts.Skip(4*walls).Any(v=>v.X>0.058f),"back of bore has indexed inner faces");
+    Check(CannonMountMath.GashRadius(0.08,0.30)<gash&&CannonMountMath.GashDepth(0.08,0.07)<0.08,
+        "distant blast cuts a smaller hole and cannot tunnel through the opposite side");
+
     // 4. 1.0.4 SnapBoundaryToCircle + ChannelTunnelBuilder flush ends + coarse 2.8m Solid block punch with 10 passes
     var sb2Verts=new V3[]{
         new(-1.4f,-0.4f,0.00f),new(1.4f,-0.4f,0.00f),new(1.4f,0.4f,0.00f),new(-1.4f,0.4f,0.00f), // giant 2.8m front skin
@@ -1772,6 +1797,22 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
     // 5. Open 3D glow & scorch rings (never block center, sit proud of splash crown) + cooling curve
     var gMesh=GlowRingMeshBuilder.BuildGlowRing(new V3(0,0,0),crDir,new V3(0,0,-1),crR,aHeat,crHeat,PenetrationGlowMath.GlowOuterMult(kHeat),0.0028);
     var sMesh=GlowRingMeshBuilder.BuildScorchRing(new V3(0,0,0),crDir,new V3(0,0,-1),crR,aHeat,crHeat,PenetrationGlowMath.ScorchOuterMult(kHeat),0.0028);
+    {
+        var thinBore=ChannelTunnelBuilder.BuildDarkBoreMesh(new ChannelTunnelSpec(default,new V3(0,0,0.02f),crDir,new V3(0,0,-1),crDir,0.025,aHeat,601u),28);
+        var first=new DentEvent(default,crDir,0.0345,0.36,PlateSide.Original,DentStyle.Blast,crDir,0.020,0,0.3,1);
+        var second=new DentEvent(new V3(0,0.10f,0),crDir,0.0345,0.36,PlateSide.Original,DentStyle.Blast,crDir,0.020,0,0.3,2);
+        foreach(var detail in new[]{gMesh,sMesh,thinBore!})
+        {
+            var live=DentField.ForDetail(detail.Verts,PlateSide.Original,0.12,new());
+            live.ApplyRich(first);
+            Check(live.MaxDisplacement()>0.02,"20 mm plate carries the penetration detail into the first HEAT dent");
+            live.ApplyRich(second);
+            var replay=DentField.ForDetail(detail.Verts,PlateSide.Original,0.12,new(){first,second});
+            var otherSide=DentField.ForDetail(detail.Verts,PlateSide.Mirror,0.12,new(){first,second});
+            Check(live.MaxDisplacement()>0.04&&live.Disp.SequenceEqual(replay.Disp)&&otherSide.MaxDisplacement()==0,
+                "nearby HEAT dents move old and new details consistently on the struck side only");
+        }
+    }
     double minGlowRatio=double.MaxValue,minScorchRatio=double.MaxValue;
     bool glowAboveCrown=true,scorchAboveCrown=true;
     for(int i=0;i<gMesh.Verts.Length;i++)
@@ -2044,10 +2085,14 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
     Check(!l1&&si1==8&&sn1==4&&l2&&si2==8&&sn2==2&&!l3&&si3==1&&sn3==0,
         $"1.0.10 IsSupportLost: partial=({sn1}/{si1} {l1}) blown=({sn2}/{si2} {l2}) sparse=({sn3}/{si3} {l3})");
 
-    Check(!CannonMountMath.IsFallbackHoleEngulfingMount(0.10,0.20,0.22)
-        &&CannonMountMath.IsFallbackHoleEngulfingMount(0.35,0.35,0.22)
-        &&!CannonMountMath.IsFallbackHoleEngulfingMount(0.95,0.35,0.22),
-        "1.0.10 IsFallbackHoleEngulfingMount thresholds verified");
+    double s125=CannonMountMath.MountStrength(180,125);
+    Check(CannonMountMath.SeversBarrel(0.085,0.0925,0.07,221,s125)
+        &&!CannonMountMath.SeversBarrel(0.085,0.0925,0.07,180,s125),
+        "a severe near-contact gash can snap a 125 mm barrel above the configured strength");
+    Check(!CannonMountMath.SeversBarrel(0,0.0925,0,355,s125)
+        &&!CannonMountMath.SeversBarrel(0.035,0.0925,0.02,355,s125)
+        &&!CannonMountMath.SeversBarrel(0.085,0.0925,0.35,355,s125),
+        "no severing on a missed punch, small hole or distant blast");
 
     var kDrop=CannonMountMath.ComputeDetachKinematics(CannonDetachCause.MountLost,new V3(0,2,0),new V3(0,2,2),true,new V3(0,0,1),1.5,42);
     var kDropNoBlast=CannonMountMath.ComputeDetachKinematics(CannonDetachCause.MountLost,new V3(0,2,0),new V3(0,0,0),false,new V3(0,0,1),1.0,42);
@@ -2067,7 +2112,6 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
         &&ModuleDestructionMath.ClassifyComponent("AmmoRack","","Ammo",true)==ModuleCategory.Ammo
         &&ModuleDestructionMath.ClassifyComponent("CrewSeat","","Gunner",true)==ModuleCategory.Interior
         &&ModuleDestructionMath.ClassifyComponent("Radio","","",true)==ModuleCategory.Interior
-        &&ModuleDestructionMath.ClassifyComponent("TurretBasket","","",true)==ModuleCategory.Interior
         &&ModuleDestructionMath.ClassifyComponent("TraverseMotor","","",true)==ModuleCategory.Interior
         &&ModuleDestructionMath.ClassifyComponent("VehicleLight","","Lamp",true)==ModuleCategory.Exterior
         &&ModuleDestructionMath.ClassifyComponent("SpareWheel","","",true)==ModuleCategory.Exterior
@@ -2079,6 +2123,10 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
         &&ModuleDestructionMath.ClassifyComponent("VehicleObjectModel","ReliktERA","Relikt",true)==ModuleCategory.None,
         "1.1.0 ClassifyComponent categories & exclusions verified");
 
+    Check(ModuleDestructionMath.ClassifyComponent("TurretBasket","basket","basket",true)==ModuleCategory.None
+        &&ModuleDestructionMath.ClassifyComponent("TurretBasket","","",false)==ModuleCategory.None
+        &&PartFilter.IsCoreComponent("TurretBasket","basket"),
+        "turret basket carrying Carousel ammunition cannot become a loose module or fitting");
     Check(ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Powertrain)
         &&ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Ammo)
         &&ModuleDestructionMath.IsInternalByDefault(ModuleCategory.Interior)
@@ -2268,6 +2316,184 @@ Check(Ballistics.Speed(3,25,8,0)==3&&Ballistics.Speed(3,25,8,1)==11&&Ballistics.
         $"1.1.6 Grounded ComputeTankImpulse: dv={dvG:F2}m/s (vy={vertVg:F2}, arm={armG:F2}m)");
 }
 
+// One hull mesh can contain the hit skin, its reverse face, and a shielded lower glacis.
+{
+    V3[] face(float z)=>new[]{new V3(-0.02f,-0.02f,z),new V3(0,0.02f,z),new V3(0.02f,-0.02f,z)};
+    var shell=new SubdivMesh(face(0).Concat(face(0.005f)).Concat(face(0.22f)).ToArray(),null,null,null,null,null,
+        new[]{new[]{0,1,2,3,5,4,6,7,8}},null,null,null,0.25);
+    var axis=new V3(0,0,1);
+    double limit=BlastSkin.WallReach(5,1);
+    var accel=new TriAccel();
+    bool Shielded(float z,Func<int,bool>? alive=null)=>BlastOcclusion.SegmentBlocked(accel,shell.FlatBasis,shell.FlatTris,
+        shell.TopologyVersion,new V3(0,0,-0.08f),new V3(0,0,z),0.003,0.005,alive);
+    Check(!Shielded(0)&&Shielded(0.22f)&&!Shielded(0.22f,i=>i==2),"the same hull blocks blast LOS until a real opening exists");
+    int lostFaces=HolePunch.Punch(shell,default,axis,0.44,PlateSide.Whole,HoleMath.HoleIdBase,new HashSet<int>(),1,out _,out _,limit);
+    Check(lostFaces==2,"5 mm upper plate tears on both faces without cutting the shielded lower plate in the same mesh");
+    var shock=new DentEvent(default,axis,0.125,1.04,PlateSide.Whole,DentStyle.Blast,axis,0.005,0,0,1,limit);
+    Check(DentField.ApplyRich(shock,shell)==6&&VM.Len(shell.Disp[6])==0,"buckling stays on the struck wall");
+    var loose=BlastSkin.HeatDent(39,0.375,125,0);
+    var close=BlastSkin.HeatDent(39,0.375,125,0.74);
+    Check(loose.DepthMm==8&&loose.RadiusM==0.125&&close.DepthMm is >3 and <4,"125 mm HEAT has a local shallow dent, reduced again by nearby backing");
+    Check(BlastSkin.HeatDent(1,0.06,125,0)==(1,0.06),"small HEAT dents never grow to the cap");
+    Check(BlastSkin.HeatContact("heat",true,true,true,true,0)&&BlastSkin.HeatContact("heat",false,false,false,true,.005),
+        "Embedded HEAT and a contact-only explosion on a solid block leave a closed scorch");
+    Check(!BlastSkin.HeatContact("heat",true,true,false,true,0)&&!BlastSkin.HeatContact("heat",true,false,true,true,0)
+        &&!BlastSkin.HeatContact("heat",false,false,false,true,.03)&&!BlastSkin.HeatContact("hesh",false,false,false,true,0),
+        "No second impact on a perforation, adjacent plate or unrelated explosion");
+    var scar=GlowRingMeshBuilder.BuildContactScorch(default,axis,VM.Mul(axis,-1),.031,.003);
+    Check(VM.Len(scar.Verts[0])<.003&&scar.Verts.All(v=>VM.Dot(v,axis)<0)&&scar.Verts.Any(v=>VM.Len(v)>.14),
+        "The contact mark covers the centre, faces out and extends beyond the crater");
+    Check(BlastSkin.MatchesHeMark(default,axis,112,112,125)&&BlastSkin.MatchesHeMark(new V3(0,0,0.7f),axis,125,112,125),
+        "HE carrier and nominal calibre marks match on the 20 mm skin and across the gap");
+    Check(!BlastSkin.MatchesHeMark(default,axis,6,112,125)&&!BlastSkin.MatchesHeMark(new V3(0.2f,0,0.3f),axis,125,112,125)
+        &&!BlastSkin.MatchesHeMark(new V3(0,0,-0.5f),axis,112,112,125),"ignore HEAT jets, nearby shots and marks behind the source");
+}
+
+// The front edge of the T-72B cassette stops short of the end of the upper plate.
+{
+    var axis=new V3(0,0,1);
+    var covered=new V3(0,0.28f,0);
+    var freeEdge=new V3(0,-0.28f,0);
+    BackingSamples Patch(float z,Mat4? transform=null)
+    {
+        var b=new BackingSamples(default,axis,0.005,0.44,transform);
+        b.Sample(Mat4.Identity(),new TriAccel(),new[]{new V3(-1,-0.10f,z),new V3(1,-0.10f,z),new V3(0,1,z)},
+            new[]{0,1,2},1,null);
+        return b;
+    }
+    var lip=Patch(0.0271f);
+    lip.CassetteMm=291.7;
+    lip.SetBreach(36);
+    Check(lip.LipOnly&&lip.LocalTear(0.43,default)==0&&lip.LocalTear(0.43,covered)==0
+        &&lip.LocalTear(0.43,freeEdge)>0&&lip.MaxTear(0.43)<0.26,
+        "UFP edge shot only permits tearing on the unsupported lip");
+    var testVerts=new List<V3>();
+    for(int y=-40;y<=40;y++)
+    {
+        float m=y/100f;
+        testVerts.AddRange(new[]{new V3(-0.002f,m,0),new V3(0.002f,m,0),new V3(0,m+0.001f,0)});
+    }
+    var strip=new SubdivMesh(testVerts.ToArray(),null,null,null,null,null,new[]{Enumerable.Range(0,testVerts.Count).ToArray()},null,null,null,0.1);
+    int lipCount=HolePunch.Punch(strip,default,axis,0.43,PlateSide.Whole,HoleMath.HoleIdBase,new HashSet<int>(),7,out int left,out int totalStrip,0.01,lip);
+    Check(lipCount>0&&lipCount+left==totalStrip&&Enumerable.Range(0,totalStrip).Where(i=>strip.FlatTriCell![i]==HoleMath.HoleIdBase)
+        .All(i=>testVerts[i*3].Y< -0.10f&&testVerts[i*3].Y> -0.36f),"partial tear keeps centre and backed triangles intact");
+    lip.SetBreach(300);
+    Check(!lip.LipOnly&&lip.LocalTear(0.43,default)>0,"overmatched backing permits a centre breach");
+    var upperBacking=Patch(0.0272f);
+    Check(Math.Abs(upperBacking.Support-0.273)<0.001&&upperBacking.LocalTear(0.44,covered)<0.29&&upperBacking.LocalTear(0.44,freeEdge)==0.44,
+        "22.2 mm gap leaves an asymmetric tear with the uncovered edge free");
+    var field=new DentField(new[]{covered,freeEdge},null,0.3);
+    var dent=new DentEvent(default,axis,0.0975,0.841,PlateSide.Whole,DentStyle.Blast,axis,0.005,0,0,1){Backing=upperBacking};
+    field.ApplyRich(dent);
+    Check(Math.Abs(field.Disp[0].Z-0.0322)<0.0001&&field.Disp[1].Z>0.07,
+        "upper plate stops at the backing allowance while the exposed edge buckles");
+    field.ApplyRich(dent);
+    Check(field.Disp[0].Z<0.0323&&field.Disp[1].Z>0.14,"repeated hits cannot stack inward movement through the cassette");
+    Check(Patch(0.0272f,Mat4.Reflection(0,1,0,0,0,0)).LocalTear(0.44,covered)==0.44,
+        "a mirrored panel follows the same world-space coverage");
+    var distant=Patch(0.2622f);
+    Check(!distant.HasBacking&&distant.LocalTear(0.44,covered)==0.44&&distant.LimitInward(covered,default,axis).Z==1,
+        "a 257.2 mm gap leaves the original deformation intact");
+    var touching=Patch(0.005f);
+    var face=new SubdivMesh(new[]{new V3(-0.02f,0.2f,0),new V3(0,0.22f,0),new V3(0.02f,0.2f,0),
+        new V3(-0.02f,-0.2f,0),new V3(0,-0.22f,0),new V3(0.02f,-0.2f,0)},null,null,null,null,null,
+        new[]{new[]{0,1,2,3,4,5}},null,null,null,0.25);
+    var lost=HolePunch.Punch(face,default,axis,0.44,PlateSide.Whole,HoleMath.HoleIdBase,new HashSet<int>(),1,out _,out _,0.01,touching);
+    Check(lost==1&&face.FlatTriCell![1]==HoleMath.HoleIdBase,"only the unsupported lip is cut at equal radial distance");
+}
+
+// Composite backing is sampled from the rear of the skin, along its normal.
+{
+    bool Close(double x,double y)=>Math.Abs(x-y)<0.0001;
+    BackingSamples SampleAt(float z,float half=1,Func<int,bool>? alive=null,Mat4? transform=null)
+    {
+        var v=new[]{new V3(-half,-half,z),new V3(-half,half,z),new V3(half,half,z),new V3(half,-half,z)};
+        var tri=new[]{0,1,2,0,2,3};
+        var field=new BackingSamples(default,new V3(0,0,1),0.020,0.30);
+        field.Sample(transform??Mat4.Identity(),new TriAccel(),v,tri,0,alive);
+        field.CassetteMm=130;
+        return field;
+    }
+    double SupportAt(float z,float half=1,Func<int,bool>? alive=null,Mat4? transform=null)
+        =>SampleAt(z,half,alive,transform).Support;
+    Check(SampleAt(0.020f).HoldsSkin(36)&&SampleAt(0.010f).HoldsSkin(36),
+        "HE leaves a continuous outer surface over a touching or overlapping cassette");
+    Check(SampleAt(0.0422f).HoldsSkin(36)&&SampleAt(0.0472f).HoldsSkin(36),
+        "full UFP coverage holds the skin across the measured 22.2 and 27.2 mm gaps");
+    Check(!SampleAt(0.050f).HoldsSkin(36)&&!SampleAt(0.3f).HoldsSkin(36)
+        &&!SampleAt(0.02f,0.04f).HoldsSkin(36)&&!SampleAt(0.02f,1,_=>false).HoldsSkin(36),
+        "spaced, partial and destroyed backing allow tears");
+    var thin=new BackingSamples(default,new V3(0,0,1),0.005,0.44);
+    thin.Sample(Mat4.Identity(),new TriAccel(),new[]{new V3(-1,-1,0.0271f),new V3(0,1,0.0271f),new V3(1,-1,0.0271f)},new[]{0,1,2},1,null);
+    var push=new V3(0,0,0.1f);
+    var first=thin.LimitInward(default,default,push);
+    Check(Close(first.Z,0.0251)&&Close(thin.LimitInward(default,first,push).Z,first.Z),
+        "repeated hits on the 5 mm UFP keep the skin in front of the cassette");
+    Check(Close(SampleAt(0.010f).LimitInward(default,default,push).Z,0.008),
+        "overlap limits travel to the actual clearance at the outer surface");
+    Check(!SampleAt(0.020f).HoldsSkin(130)&&!SampleAt(0.020f).HoldsSkin(160),
+        "a blast capable of breaching the cassette can still open the outer layer");
+    Check(Close(SupportAt(0.010f),1)&&Close(SupportAt(0.020f),1)&&Close(SupportAt(0.025f),1),"overlap, contact, 5 mm gap");
+    Check(Close(SupportAt(0.030f),0.8)&&Close(SupportAt(0.040f),0.4),"10 and 20 mm gap taper");
+    Check(Close(SupportAt(0.050f),0)&&SupportAt(0.15f)==0&&SupportAt(-0.02f)==0,"spaced and forward armour");
+    Check(SupportAt(0.02f,0.04f) is >0 and <1&&SupportAt(0.02f,1,_=>false)==0,"partial coverage and missing backing");
+    Check(Close(SupportAt(-0.02f,1,null,Mat4.Reflection(0,0,1,0,0,0)),1),"mirrored backing");
+    var scaled=new Mat4(new float[]{1,0,0,0, 0,1,0,0, 0,0,2,0, 0,0,0,1});
+    Check(Close(SupportAt(0.06f,1,null,scaled),0.8),"measure the gap in world units on a scaled cassette");
+    var adjacent=new Mat4(new float[]{1,0,0,0.12f, 0,1,0,0, 0,0,1,0, 0,0,0,1});
+    Check(SupportAt(0.02f,0.08f,null,adjacent)==0,"a cassette beside the impact cannot protect the centre");
+    Check(BlastSkin.CanSupport("he",20)&&BlastSkin.CanSupport("hesh",20)
+        &&!BlastSkin.CanSupport("he",61)&&BlastSkin.CanSupport("heat",20)
+        &&!BlastSkin.CanSupport("aphe",20)&&!BlastSkin.CanSupport("",20),"HE, HESH and HEAT dents probe backing independently of skin perforation");
+    var gapProbe=new BackingSamples(default,new V3(0,0,1),0.020,0.19);
+    void ProbeAt(float z)=>gapProbe.Sample(Mat4.Identity(),new TriAccel(),
+        new[]{new V3(-1,-1,z),new V3(0,1,z),new V3(1,-1,z)},new[]{0,1,2},0,null);
+    Check(!double.IsFinite(gapProbe.CenterGapMm),"no false contact when backing is missing");
+    ProbeAt(0.75f);
+    Check(Close(gapProbe.CenterGapMm,730)&&gapProbe.Support==0,"report distant gap without supporting the skin");
+    ProbeAt(0.02f);
+    ProbeAt(0.25f);
+    Check(Close(gapProbe.CenterGapMm,0)&&gapProbe.Support==1,"report nearest backing independently of plate order");
+    Check(BlastSkin.TearRadius(0.4,0)==0.4&&BlastSkin.TearRadius(0.4,1)<0.2
+        &&BlastSkin.TearRadius(0.4,1)>0&&BlastSkin.TearRadius(0.4,0.5)>BlastSkin.TearRadius(0.4,1),"backing controls visible tear");
+}
+{
+    // Equal-area halves with one half split into four triangles. A mirrored face is independent.
+    var v=new[]{new V3(0,0,0),new V3(1,0,0),new V3(0,1,0),new V3(1,1,0),
+        new V3(0.5f,0,0),new V3(0,0.5f,0),new V3(0.5f,0.5f,0)};
+    var smArea=new SubdivMesh(v,null,null,null,null,null,new[]{new[]{0,4,5,4,1,6,5,6,2,4,6,5},new[]{1,3,2,0,1,2}},
+        null,new[]{new[]{1,1,1,1},new[]{2,3}},new[]{new byte[]{1,1,1,1},new byte[]{1,2}},0.1);
+    var lost=new HashSet<int>{1};
+    var area=BlastSkin.Surface(smArea,PlateSide.Original,lost,Mat4.Identity());
+    Check(area.Total==1&&area.Remaining==0.5&&!area.Collapses(15,0),"80% of triangles lost but only 50% of area");
+    lost.Add(2);
+    Check(BlastSkin.Surface(smArea,PlateSide.Original,lost,Mat4.Identity()).Collapses(15,1)
+        &&!BlastSkin.Surface(smArea,PlateSide.Mirror,lost,Mat4.Identity()).Collapses(15,0),"cumulative loss, fully removed and mirrored sides");
+    var remnant=new BlastSkin.SurfaceArea(2,0.3);
+    Check(remnant.Collapses(15,0)&&!remnant.Collapses(15,1)&&!remnant.Collapses(100,0),"backing retains a torn remnant and protects thick hulls");
+}
+{
+    // Same 1.2 x 0.48 m front panel and blast with and without a touching cassette.
+    BlastSkin.SurfaceArea Tear(double support)
+    {
+        var skin=new SubdivMesh(new[]{new V3(-0.6f,0,-0.24f),new V3(-0.6f,0,0.24f),
+            new V3(0.6f,0,0.24f),new V3(0.6f,0,-0.24f)},null,null,null,null,null,
+            new[]{new[]{0,1,2,2,3,0}},null,null,null,0.2);
+        var normal=new V3(0,1,0);
+        double r=BlastSkin.TearRadius(0.5,support);
+        double scale=Math.Max(1,r/0.4),sub=r+0.75*0.22*Math.Sqrt(scale);
+        LocalSubdiv.RefineGraded(skin,default,sub,normal,DentMath.NormalReach(sub),0.065*scale,0.036*scale,5,20000,PlateSide.Whole,null);
+        var lost=new HashSet<int>();
+        HolePunch.Punch(skin,default,normal,r,PlateSide.Whole,HoleMath.HoleIdBase,lost,2654435761u,out _,out _);
+        lost.Add(HoleMath.HoleIdBase);
+        return BlastSkin.Surface(skin,PlateSide.Whole,lost,Mat4.Identity());
+    }
+    var free=Tear(0);
+    var backed=Tear(1);
+    Check(Math.Abs(free.Total-0.576)<1e-5&&Math.Abs(backed.Total-free.Total)<1e-5,"adaptive subdivision preserves measured surface");
+    Check(free.Collapses(15,0)&&!backed.Collapses(15,1)&&backed.Remaining>0.75*backed.Total&&backed.Remaining<backed.Total,
+        $"free skin collapses, backed skin has a local tear (remaining {free.Remaining/free.Total:P1} vs {backed.Remaining/backed.Total:P1})");
+}
 Console.WriteLine($"SUMMARY {pass} PASS, {fail} FAIL");
 return fail==0?0:1;
 

@@ -8,12 +8,41 @@ namespace SprocketExpandedBallistics;
 /// <summary>The four threats of the protection table (0.22.28).</summary>
 internal enum ProtectionThreat{LongRod,FullBoreKE,Jet,Hesh}
 
+// MaterialWorkMath scales work with core area. Express the incoming dart's
+// energy on the reference area so all guns can share the prepared layer work.
+internal readonly record struct RodImpact
+{
+    internal double PenetrationMm {get;}
+    internal double EnergyAtReferenceAreaJ {get;}
+    internal bool Valid=>PenetrationMm>0&&EnergyAtReferenceAreaJ>0;
+    private readonly double speedSquaredRatio;
+    private RodImpact(double penetration,double energy,double ratio){PenetrationMm=penetration;EnergyAtReferenceAreaJ=energy;speedSquaredRatio=ratio;}
+    internal static RodImpact Capture(double massKg,double diameterM,double speedMps,double penetrationMm)
+    {
+        if(!(massKg>0&&diameterM>0&&speedMps>0&&penetrationMm>0&&double.IsFinite(penetrationMm)))return default;
+        double ratio=ProtectionFactorTable.RodDiameterM/diameterM;
+        double energy=.5*massKg*speedMps*speedMps*ratio*ratio;
+        double v=speedMps/ProtectionFactorTable.RodReferenceSpeed;
+        return double.IsFinite(energy)&&energy>0&&double.IsFinite(v*v)?new(penetrationMm,energy,v*v):default;
+    }
+    internal double Resistance(double passiveMm,double workJ,double erosionJ)
+    {
+        if(workJ<=0)return passiveMm;
+        // Approximate erosion as removing the same core mass per area as at
+        // the composer reference speed. Only that share carries kinetic energy
+        // proportional to v². Other work stays fixed, with one cap after mixing.
+        erosionJ=Math.Clamp(erosionJ,0,workJ);
+        double loss=Math.Min(.75,(workJ-erosionJ+erosionJ*speedSquaredRatio)/EnergyAtReferenceAreaJ);
+        return Math.Max(passiveMm,ProtectionFactorTable.Kinetic(passiveMm,PenetrationMm,loss,true));
+    }
+}
+
 /// <summary>
 /// 0.22.28 (user decision 03-11): the protection of a cassette or a loose mod material, computed once in advance from the composer model and
-/// never per shot. Factor = L / path (×RHA per mm of path) for each threat, impact angle 0-85° in steps of 5°, with and against the tilt.
+/// converted for the incoming long rod at impact. Factor = L / path (×RHA per mm of path) for each threat, impact angle 0-85° in steps of 5°, with and against the tilt.
 /// L is the composer's own protection: the native line of sight (path × passive rha) plus the recipe work of <see cref="CassetteModel.Evaluate"/>
 /// (rod yaw and erosion, ceramic backing, NERA air, the taper above the recipe maximum angle and the 80° cap), and for HESH the normal thickness
-/// over the spacing retention. The composer chart, the composer table and the game read the same table with the same <see cref="Factor"/>.
+/// over the spacing retention. The composer uses the reference projectile for comparisons.
 /// In the game native charges a block L = path × rhaFactor × cos^(1-e) (e: the profile's obliquity exponent, LOS-MAP), so the plugin writes
 /// rhaFactor = <see cref="NativeRhaFactor"/> and native then charges exactly path × factor. Pure: no Unity or interop types.
 /// </summary>
@@ -25,16 +54,21 @@ internal sealed class ProtectionFactorTable
     internal static readonly ProtectionThreat[] Threats={ProtectionThreat.LongRod,ProtectionThreat.FullBoreKE,ProtectionThreat.Jet,ProtectionThreat.Hesh};
     // The reference shots of the composer (Wave1 PRESETS.md): a 600 mm long rod of 20 mm at 1600 m/s, a 300 mm full-bore round, a 120 mm HESH.
     internal const double RodReferenceMm=600,FullBoreReferenceMm=300,HeshReferenceCalibreMm=120,RodDiameterM=.02;
-    internal static readonly double ReferenceEnergyJ=.5*17500*.6*1600d*1600*Math.PI*.25*RodDiameterM*RodDiameterM;
+    internal const double RodReferenceSpeed=1600;
+    internal static readonly double ReferenceEnergyJ=.5*17500*.6*RodReferenceSpeed*RodReferenceSpeed*Math.PI*.25*RodDiameterM*RodDiameterM;
     internal string Label{get;}
     internal string Key{get;}
     internal double DepthMm{get;}
     internal double PassiveRha{get;}
     internal bool Tilted{get;}
     private readonly double[] with,against;
+    private readonly record struct RodWork(double TotalJ,double ErosionJ);
+    private readonly record struct RodSample(double PathMm,RodWork With,RodWork Against);
+    private readonly RodSample[]? rodSamples;
+    private CassetteModel? directionalModel;
     internal bool Composer {get;}
-    private ProtectionFactorTable(string label,string key,double depth,double rha,bool tilted,double[] with,double[] against,bool composer=false)
-    {Composer=composer;Label=label;Key=key;DepthMm=depth;PassiveRha=rha;Tilted=tilted;this.with=with;this.against=against;}
+    private ProtectionFactorTable(string label,string key,double depth,double rha,bool tilted,double[] with,double[] against,bool composer=false,RodSample[]? samples=null)
+    {Composer=composer;Label=label;Key=key;DepthMm=depth;PassiveRha=rha;Tilted=tilted;this.with=with;this.against=against;rodSamples=samples;}
     private static int Index(ProtectionThreat threat,int angle)=>(int)threat*AngleCount+angle;
 
     // Passive module calibration is an explicit layer preset, expressed per kg RHA.
@@ -57,6 +91,46 @@ internal sealed class ProtectionFactorTable
         var w=Lookup(with,threat,angleDegrees);
         var mean=Tilted?(w+Lookup(against,threat,angleDegrees))*.5:w;
         return GroupedProtection.Scale(mean,Composer);
+    }
+    // Convert each authored side before averaging, then interpolate the two
+    // nearest angle samples just as the reference table does. No layer scan.
+    internal double ImpactFactor(ProtectionThreat threat,double angleDegrees,RodImpact rod)
+    {
+        if(threat!=ProtectionThreat.LongRod||!rod.Valid||rodSamples==null||!double.IsFinite(angleDegrees))
+            return Factor(threat,angleDegrees);
+        double a=Math.Min(Math.Abs(angleDegrees),MaximumDegrees)/StepDegrees;
+        int i=(int)a;
+        double value=RodFactor(rodSamples[i],rod);
+        if(a>i)value+=(RodFactor(rodSamples[i+1],rod)-value)*(a-i);
+        return double.IsFinite(value)&&value>0?GroupedProtection.Scale(value,Composer):Factor(threat,angleDegrees);
+    }
+    private double RodFactor(RodSample sample,RodImpact rod)
+    {
+        double passive=sample.PathMm*PassiveRha;
+        double w=rod.Resistance(passive,sample.With.TotalJ,sample.With.ErosionJ);
+        return (Tilted?(w+rod.Resistance(passive,sample.Against.TotalJ,sample.Against.ErosionJ))*.5:w)/sample.PathMm;
+    }
+    // The preview has no azimuth. A real hit does. Project the actual incoming
+    // ray onto the authored stack once, including the direction of each insert.
+    // Return a cost per mm travelled. Projected depth only scales the work of
+    // crossing layers, never the measured path or the steel/air volume fraction.
+    internal double DirectedRodFactor(double surfaceAngle,RodImpact rod,Vector3 ray,Vector3 front,bool fixedPlane)
+    {
+        if(!rod.Valid||directionalModel is not {} model||(!Tilted&&!fixedPlane)||
+            !float.IsFinite(ray.LengthSquared())||!float.IsFinite(front.LengthSquared())||
+            ray.LengthSquared()<1e-8f||front.LengthSquared()<1e-8f)
+            return ImpactFactor(ProtectionThreat.LongRod,surfaceAngle,rod);
+        ray=Vector3.Normalize(ray);front=Vector3.Normalize(front);
+        bool reverse=Vector3.Dot(ray,front)>0;
+        if(reverse&&!fixedPlane){front=-front;reverse=false;}
+        double cosine=Math.Abs(Vector3.Dot(ray,front));
+        if(cosine<1e-6)return GroupedProtection.Scale(PassiveRha,Composer);
+        var evaluation=model.Evaluate(DepthMm,ray,front,Vector3.UnitY,Vector3.UnitZ,
+            new MaterialThreatTags("","longRod"),RodDiameterM,ReferenceEnergyJ,true,reverse,diagnostics:false);
+        double work=evaluation.UncappedRodWorkJ,path=DepthMm/cosine;
+        double factor=rod.Resistance(path*PassiveRha,work,work*evaluation.ErosionShare)/path;
+        return double.IsFinite(factor)&&factor>0?GroupedProtection.Scale(factor,Composer):
+            ImpactFactor(ProtectionThreat.LongRod,surfaceAngle,rod);
     }
     private static double Lookup(double[] values,ProtectionThreat threat,double angleDegrees)
     {
@@ -107,8 +181,9 @@ internal sealed class ProtectionFactorTable
     {ProtectionThreat.LongRod=>"long rod",ProtectionThreat.FullBoreKE=>"full-bore KE",ProtectionThreat.Jet=>"jet",_=>"HESH"};
 
     /// <summary>The composer protection L (mm RHA) of one shot; the factor is L / path.</summary>
-    private static double Protection(CassetteModel model,ProtectionThreat threat,double angleDegrees,bool withTilt,double heshRetention)
+    private static double Protection(CassetteModel model,ProtectionThreat threat,double angleDegrees,bool withTilt,double heshRetention,out RodWork rawWork)
     {
+        rawWork=default;
         var r=angleDegrees*Math.PI/180;var depth=model.DepthMm;
         var native=depth*model.Passive.RhaFactor/Math.Cos(r);
         if(threat==ProtectionThreat.Hesh)return depth*model.Passive.RhaFactor/heshRetention;
@@ -120,6 +195,7 @@ internal sealed class ProtectionFactorTable
             _=>new MaterialThreatTags("ap","kineticFullBore")
         };
         var e=model.Evaluate(depth,ray,Vector3.UnitZ,Vector3.UnitY,Vector3.UnitX,tags,RodDiameterM,ReferenceEnergyJ,true);
+        rawWork=new(e.UncappedRodWorkJ,e.UncappedRodWorkJ*e.ErosionShare);
         return threat switch
         {
             ProtectionThreat.Jet=>native+e.JetWorkMm,
@@ -146,18 +222,23 @@ internal sealed class ProtectionFactorTable
         lock(cache){if(cache.TryGetValue(key+(composer?"/composer":"/simple"),out var hit))return hit;}
         var tilted=false;foreach(var g in model.Groups)tilted|=Math.Abs(g.Sin)>1e-9;
         var hesh=Math.Clamp(model.HeshRetention(HeshReferenceCalibreMm).Retention,1e-3,1);
+        var samples=composer?new RodSample[AngleCount]:null;
         double[] Side(bool side)
         {
             var values=new double[Threats.Length*AngleCount];
             foreach(var threat in Threats)for(int i=0;i<AngleCount;i++)
             {
                 var path=PathMm(model.DepthMm,Angles[i]);
-                var l=Protection(model,threat,Angles[i],side,hesh);
+                var l=Protection(model,threat,Angles[i],side,hesh,out var rawWork);
+                if(samples!=null&&threat==ProtectionThreat.LongRod)
+                    samples[i]=side?new(path,rawWork,rawWork):samples[i] with {Against=rawWork};
                 values[Index(threat,i)]=double.IsFinite(l)&&l>0&&path>0?l/path:model.Passive.RhaFactor;
             }
             return values;
         }
-        var w=Side(true);var table=new ProtectionFactorTable(label??model.Preset.Label,key,model.DepthMm,model.Passive.RhaFactor,tilted,w,tilted?Side(false):w,composer);
+        var w=Side(true);var a=tilted?Side(false):w;
+        var table=new ProtectionFactorTable(label??model.Preset.Label,key,model.DepthMm,model.Passive.RhaFactor,tilted,w,a,composer,samples)
+            {directionalModel=composer?model:null};
         lock(cache){if(cache.Count>=512)cache.Clear();cache[key+(composer?"/composer":"/simple")]=table;}
         return table;
     }

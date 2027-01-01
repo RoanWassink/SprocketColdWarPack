@@ -70,12 +70,18 @@ internal static class RuntimeAtgmLauncher
         }
         catch(Exception ex){Warn("Native launcher build",ex);}
     }
+    internal static float BarrelLength(CannonBarrelModel barrel)
+    {
+        float remaining=0;
+        foreach(var segment in barrel.segments)if(segment?.BuiltBlueprint!=null)remaining+=segment.BuiltBlueprint.Length*.001f;
+        return remaining;
+    }
     private static VehicleMaterial Paint()
     {
         if(paint!=null)return paint;
         var shader=Shader.Find("HDRP/Lit")??throw new InvalidOperationException("HDRP/Lit unavailable.");
-        var m=new Material(shader){name="ATGM launcher olive paint",hideFlags=HideFlags.HideAndDontSave};
-        m.SetColor("_BaseColor",new Color(.19f,.24f,.16f,1));m.SetFloat("_Smoothness",.25f);HDMaterial.ValidateMaterial(m);
+        var m=new Material(shader){name="ATGM launcher graphite",hideFlags=HideFlags.HideAndDontSave};
+        m.SetColor("_BaseColor",new Color(.18f,.19f,.21f,1));m.SetFloat("_Smoothness",.25f);HDMaterial.ValidateMaterial(m);
         return paint=new VehicleMaterial(m){Flags=VehicleMaterialFlags.Unpainted|VehicleMaterialFlags.DisableGrime|VehicleMaterialFlags.CustomShader};
     }
     private static Mesh MeshFor(IVehicleModel target,CannonBarrelModel barrel,LauncherBox[] boxes,bool render)
@@ -95,6 +101,12 @@ internal static class RuntimeAtgmLauncher
             foreach(var index in new[]{0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,3,7,6,3,6,2,0,4,7,0,7,3,1,2,6,1,6,5})triangles.Add(start+index);
         }
         var mesh=new Mesh{name="ATGM native barrel box",hideFlags=HideFlags.HideAndDontSave};
+        if(render)
+        {
+            // Split faces for crisp edges without modifying the interaction hull.
+            vertices=triangles.Select(index=>vertices[index]).ToList();
+            triangles=Enumerable.Range(0,vertices.Count).ToList();
+        }
         mesh.vertices=vertices.ToArray();mesh.triangles=triangles.ToArray();mesh.RecalculateNormals();mesh.RecalculateBounds();meshes[key]=mesh;
         if(!meshOwners.TryGetValue(barrel.cannon.Pointer,out var owned))meshOwners[barrel.cannon.Pointer]=owned=new();
         owned.Add(key);return mesh;
@@ -107,8 +119,7 @@ internal static class RuntimeAtgmLauncher
     private static void Apply(Cannon cannon)
     {
         var barrel=cannon.Barrel?.TryCast<CannonBarrelModel>();if(barrel==null)return;
-        float remaining=0;
-        foreach(var segment in barrel.segments)if(segment?.BuiltBlueprint!=null)remaining+=segment.BuiltBlueprint.Length*.001f;
+        float remaining=BarrelLength(barrel);
         var totalLength=remaining;
         for(var i=0;i<barrel.segments.Length;i++)
         {
@@ -209,5 +220,3 @@ internal static class RuntimeAtgmLauncher
         catch(Exception ex){Warn("Icon",ex);}
     }
 }
-
-

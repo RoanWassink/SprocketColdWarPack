@@ -18,7 +18,7 @@ public sealed class TerrainTacticsProbe
     public const float BoundsMarginM = 16.0f;
     public const float MinSolutionCacheSec = 1.5f;
     public const float MaxSolutionCacheSec = 2.5f;
-    public const float GunLosCacheSec = 0.45f;
+    public const float GunLosCacheSec = 0.12f;
     private const float RayOriginLiftM = 250f;
     private const float RayMaxDropM = 500f;
     private const int MaxCachedUnits = 128;
@@ -42,11 +42,15 @@ public sealed class TerrainTacticsProbe
     {
         public readonly bool HasLos;
         public readonly float ExpiresAt;
+        public readonly Vector3 Origin;
+        public readonly Vector3 TargetPos;
 
-        public CachedGunLos(bool hasLos, float expiresAt)
+        public CachedGunLos(bool hasLos, float expiresAt, Vector3 origin, Vector3 targetPos)
         {
             HasLos = hasLos;
             ExpiresAt = expiresAt;
+            Origin = origin;
+            TargetPos = targetPos;
         }
     }
 
@@ -68,9 +72,9 @@ public sealed class TerrainTacticsProbe
     }
 
     /// <summary>
-    /// Checks gun line of sight from <paramref name="gunWorldOrigin"/> to the target's hull (1.30 m)
-    /// and turret (1.85 m) heights, excluding all hull and articulated <see cref="VehicleCompartment"/>
-    /// roots belonging to <paramref name="shooter"/> or <paramref name="target"/>.
+    /// Checks gun line of sight from <paramref name="gunWorldOrigin"/> to the target's center-of-mass (1.15 m)
+    /// and hull-down turret (1.55 m) heights with a vertical dune-crest clearance margin, excluding all hull and
+    /// articulated <see cref="VehicleCompartment"/> roots belonging to <paramref name="shooter"/> or <paramref name="target"/>.
     /// Never consumes or fails on <see cref="RaycastBudget"/> so units never starve into false HoldFire.
     /// </summary>
     public bool CheckGunLineOfSight(
@@ -86,27 +90,66 @@ public sealed class TerrainTacticsProbe
             return false;
 
         var pairKey = (shooter.Pointer.ToInt64(), target.Pointer.ToInt64());
-        if (_losCache.TryGetValue(pairKey, out var cached) && now < cached.ExpiresAt)
+        if (_losCache.TryGetValue(pairKey, out var cached)
+            && now < cached.ExpiresAt
+            && (gunWorldOrigin - cached.Origin).sqrMagnitude <= 0.56f
+            && (targetWorldPos - cached.TargetPos).sqrMagnitude <= 1.44f)
+        {
             return cached.HasLos;
+        }
 
         CollectVehicleRoots(shooter, _shooterRoots);
         CollectVehicleRoots(target, _targetRoots);
 
-        bool hasLos = HasClearRayToAnyHeight(
+        bool hasLos = HasClearWeaponTrajectory(
             _shooterRoots,
             gunWorldOrigin,
             _targetRoots,
             targetWorldPos,
-            budget: null,
-            TerrainMath.TargetHullSampleHeightM,
-            TerrainMath.TargetTurretSampleHeightM);
+            budget: null);
 
         if (_losCache.Count >= MaxCachedLosPairs)
             _losCache.Clear();
 
-        float jitter = (Math.Abs(pairKey.Item1 ^ pairKey.Item2) % 5) * 0.03f;
-        _losCache[pairKey] = new CachedGunLos(hasLos, now + GunLosCacheSec + jitter);
+        float jitter = (Math.Abs(pairKey.Item1 ^ pairKey.Item2) % 4) * 0.01f;
+        _losCache[pairKey] = new CachedGunLos(hasLos, now + GunLosCacheSec + jitter, gunWorldOrigin, targetWorldPos);
         return hasLos;
+    }
+
+    /// <summary>
+    /// Verifies that the shooter's live physical cannon barrel ray does not strike a sand dune or static
+    /// map obstacle in front of the muzzle when horizontally aligned toward the target.
+    /// </summary>
+    public bool IsBarrelRayBlockedByEnvironment(
+        VehicleBehaviour shooter,
+        Vector3 gunWorldOrigin,
+        Vector3 barrelForward,
+        VehicleBehaviour target,
+        float targetDistance)
+    {
+        if (shooter == null || shooter.WasCollected || target == null || target.WasCollected)
+            return false;
+        if (!IsFinite(gunWorldOrigin) || !IsFinite(barrelForward) || !float.IsFinite(targetDistance))
+            return false;
+
+        float fwdSq = barrelForward.sqrMagnitude;
+        if (fwdSq < 1e-4f)
+            return false;
+
+        var dir = barrelForward / MathF.Sqrt(fwdSq);
+        float maxDist = MathF.Min(MathF.Max(3.5f, targetDistance - 3.5f), 110f);
+        if (maxDist <= 1.2f)
+            return false;
+
+        CollectVehicleRoots(shooter, _shooterRoots);
+        CollectVehicleRoots(target, _targetRoots);
+
+        if (!TryCheckRayClear(_shooterRoots, gunWorldOrigin, _targetRoots, dir, maxDist, budget: null, out _))
+            return true;
+
+        // Also guard against a barrel skimming within 14 cm of a sand slope right in front of the hull (<= 32 m).
+        float nearDist = MathF.Min(maxDist, 32f);
+        return nearDist > 1.0f && HitsCrestMarginTerrain(gunWorldOrigin - Vector3.up * 0.14f, dir, nearDist, nearDist / 0.85f, budget: null);
     }
 
     /// <summary>
@@ -283,7 +326,7 @@ public sealed class TerrainTacticsProbe
         var hdCandidates = TerrainMath.GenerateHullDownCandidates(unitXZ, targetXZ, unit.Profile);
         for (var i = 0; i < hdCandidates.Length; i++)
         {
-            if (budget.RemainingRays < 3) break;
+            if (budget.RemainingRays < 4) break;
             var candXZ = hdCandidates[i];
             if (Numerics.Vector2.Distance(unitXZ, candXZ) < TerrainMath.MinRelocationDistanceM)
                 continue;
@@ -302,11 +345,11 @@ public sealed class TerrainTacticsProbe
             if (!feasible) continue;
 
             var candTurretOrigin = gp + Vector3.up * gunHeightAboveGround;
-            var candTurretLos = HasClearRayToSingleHeight(
+            var candTurretLos = HasClearWeaponTrajectory(
                 _shooterRoots,
                 candTurretOrigin,
                 _targetRoots,
-                targetPos + Vector3.up * TerrainMath.TargetTurretSampleHeightM,
+                targetPos,
                 budget);
             if (!candTurretLos) continue;
 
@@ -371,12 +414,12 @@ public sealed class TerrainTacticsProbe
         }
 
         // 5. Dedicated LOS / depression-seek forward & lateral step-out if a relocation firing point wasn't already found.
-        if (!hasLosSeek && budget.RemainingRays >= 2)
+        if (!hasLosSeek && budget.RemainingRays >= 3)
         {
             var losCandidates = TerrainMath.GenerateLosSeekCandidates(unitXZ, targetXZ);
             for (var i = 0; i < losCandidates.Length; i++)
             {
-                if (budget.RemainingRays < 2) break;
+                if (budget.RemainingRays < 3) break;
                 var candXZ = losCandidates[i];
                 if (Numerics.Vector2.Distance(unitXZ, candXZ) < TerrainMath.MinRelocationDistanceM)
                     continue;
@@ -394,11 +437,11 @@ public sealed class TerrainTacticsProbe
                     elevDeg))
                     continue;
 
-                if (HasClearRayToSingleHeight(
+                if (HasClearWeaponTrajectory(
                     _shooterRoots,
                     gp + Vector3.up * gunHeightAboveGround,
                     _targetRoots,
-                    targetPos + Vector3.up * TerrainMath.TargetTurretSampleHeightM,
+                    targetPos,
                     budget))
                 {
                     hasLosSeek = true;
@@ -636,20 +679,57 @@ public sealed class TerrainTacticsProbe
         return false;
     }
 
-    private static bool HasClearRayToAnyHeight(
+    private static bool HasClearWeaponTrajectory(
         List<Transform> shooterRoots,
         Vector3 origin,
         List<Transform> targetRoots,
         Vector3 targetBasePos,
-        RaycastBudget? budget,
-        float heightA,
-        float heightB)
+        RaycastBudget? budget)
     {
-        if (HasClearRayToSingleHeight(shooterRoots, origin, targetRoots, targetBasePos + Vector3.up * heightA, budget))
+        var hullPoint = targetBasePos + Vector3.up * TerrainMath.TargetHullSampleHeightM;
+        var hullDelta = hullPoint - origin;
+        var hullDistSq = hullDelta.sqrMagnitude;
+        if (!float.IsFinite(hullDistSq))
+            return false;
+        if (hullDistSq < 1f)
             return true;
-        if (HasClearRayToSingleHeight(shooterRoots, origin, targetRoots, targetBasePos + Vector3.up * heightB, budget))
-            return true;
-        return false;
+
+        var hullDist = MathF.Sqrt(hullDistSq);
+        var hullDir = hullDelta / hullDist;
+
+        if (TryCheckRayClear(shooterRoots, origin, targetRoots, hullDir, hullDist, budget, out var nearestHullBlocker))
+        {
+            // Center-of-mass chord is clear; also require vertical crest margin over shooter/mid-flight dunes.
+            return !HitsCrestMarginTerrain(
+                origin - Vector3.up * TerrainMath.DuneCrestClearanceMarginM,
+                hullDir,
+                hullDist,
+                hullDist,
+                budget);
+        }
+
+        // Center-of-mass ray was blocked. Only fall back to turret height (1.55 m) when the blocker was near
+        // the target (> 75% of range, i.e. hull-down enemy), NEVER when a sand dune in front of us blocked it!
+        if (!TerrainMath.CanUseTurretOnlyAimHeight(nearestHullBlocker, hullDist, turretRayClear: true))
+            return false;
+
+        var turretPoint = targetBasePos + Vector3.up * TerrainMath.TargetTurretSampleHeightM;
+        var turretDelta = turretPoint - origin;
+        var turretDistSq = turretDelta.sqrMagnitude;
+        if (!float.IsFinite(turretDistSq) || turretDistSq < 1f)
+            return false;
+
+        var turretDist = MathF.Sqrt(turretDistSq);
+        var turretDir = turretDelta / turretDist;
+        if (!TryCheckRayClear(shooterRoots, origin, targetRoots, turretDir, turretDist, budget, out _))
+            return false;
+
+        return !HitsCrestMarginTerrain(
+            origin - Vector3.up * TerrainMath.DuneCrestClearanceMarginM,
+            turretDir,
+            turretDist,
+            turretDist,
+            budget);
     }
 
     private static bool HasClearRayToSingleHeight(
@@ -666,16 +746,30 @@ public sealed class TerrainTacticsProbe
         if (sqrMag < 1f)
             return true;
 
+        var dist = MathF.Sqrt(sqrMag);
+        return TryCheckRayClear(shooterRoots, origin, targetRoots, delta / dist, dist, budget, out _);
+    }
+
+    private static bool TryCheckRayClear(
+        List<Transform> shooterRoots,
+        Vector3 origin,
+        List<Transform> targetRoots,
+        Vector3 direction,
+        float dist,
+        RaycastBudget? budget,
+        out float nearestBlockerDist)
+    {
+        nearestBlockerDist = float.PositiveInfinity;
         if (budget != null && !budget.TryConsume(1))
             return false;
 
         try
         {
-            var dist = MathF.Sqrt(sqrMag);
-            var hits = Physics.RaycastAll(origin, delta / dist, dist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            var hits = Physics.RaycastAll(origin, direction, dist, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
             if (hits == null)
                 return true;
 
+            bool blocked = false;
             for (var i = 0; i < hits.Length; i++)
             {
                 var hit = hits[i];
@@ -698,10 +792,49 @@ public sealed class TerrainTacticsProbe
                     hitDistance: hit.distance,
                     totalRayDistance: dist))
                 {
-                    return false;
+                    blocked = true;
+                    if (hit.distance < nearestBlockerDist)
+                        nearestBlockerDist = hit.distance;
                 }
             }
+            return !blocked;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HitsCrestMarginTerrain(
+        Vector3 loweredOrigin,
+        Vector3 direction,
+        float rayCastLength,
+        float totalTargetDistance,
+        RaycastBudget? budget)
+    {
+        var maxCheck = MathF.Min(rayCastLength, MathF.Min(totalTargetDistance - 3.0f, totalTargetDistance * 0.85f));
+        if (!float.IsFinite(maxCheck) || maxCheck <= 0.6f)
+            return false;
+
+        if (budget != null && !budget.TryConsume(1))
             return true;
+
+        try
+        {
+            var hits = Physics.RaycastAll(loweredOrigin, direction, maxCheck, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            if (hits == null)
+                return false;
+
+            for (var i = 0; i < hits.Length; i++)
+            {
+                var hit = hits[i];
+                var col = hit.collider;
+                if (col == null || col.attachedRigidbody != null) continue;
+                bool isTerrain = col.TryCast<TerrainCollider>() != null;
+                if (TerrainMath.IsCrestMarginTerrainBlocker(isTerrain, hit.distance, totalTargetDistance))
+                    return true;
+            }
+            return false;
         }
         catch
         {

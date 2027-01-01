@@ -22,6 +22,7 @@ internal sealed class BlastEvent
 {
     internal Vector3 Pos,Normal,Velocity;internal int Calibre,Frame;internal ProjectileEffectType Type;internal string Parent="",Kind="";
     internal bool VisualOnly;
+    internal bool Embedded,HeatMarked;
     internal bool EbHasData,EbPerforated,EbSpaced;
     internal double EbCalibreMm,EbPower,EbBreachMm;
     internal long EbPerforatedRegister;

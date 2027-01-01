@@ -15,6 +15,12 @@ internal static class EffectMath
     // HEAVY125mm artist preset. These mirror Field() in HeavyMuzzle.shader; the
     // shader still owns the density shape and receives only age/seed/options.
     internal const float HeavyLifetime=5.0f;
+    // Setup can run before the driver in the very same Unity frame. The
+    // first sample has zero elapsed time even though the shot is live.
+    internal static bool Live(float age,float lifetime)=>age>=0&&age<lifetime&&float.IsFinite(lifetime);
+    // At very small shader ages the luminous field hits its marching bounds.
+    // Start at the formed jet and blend back to true age as the flame fades.
+    internal static float MuzzleSample(float age)=>age+.075f*(1-Smooth(.08f,.32f,age));
     internal const float HeavyFireFull=.12f;
     internal const float HeavyFireEnd=.15f;
     // 0.2.1: doubled after the daylight/sand calibration (out/proof-C2/calib2):

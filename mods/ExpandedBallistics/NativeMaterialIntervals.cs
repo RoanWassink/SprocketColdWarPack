@@ -10,13 +10,74 @@ internal static partial class NativeMaterialReactions
         internal readonly Vector3 Origin,Direction;
         private readonly MaterialRayCoordinates coordinates;
         internal readonly MaterialIntervalLedger Ledger=new();
+        internal LayeredContinuation? Layers;
+        internal DartWear? Wear;
+        internal double PerforationEntryMm;
+        internal int? PreviousPlate;
+        internal void BeginDart(NativeArmourBlockContext reached)
+        {
+            if(Wear==null&&reached.Rod.Valid&&reached.Impact.Profile?.Dart is {} options&&reached.Impact.Geometry is {Valid:true} core)
+                Wear=DartWear.Start(options,reached.Rod.PenetrationMm,core.LengthM,core.CoreDiameterM);
+        }
         internal readonly Dictionary<int,List<(double Start,double End,double Angle)>> Geometry=new();
+        internal Dictionary<(int Entity,double Start),double>? Directed;
         internal IntervalRay(Vector3 origin,Vector3 direction){Origin=origin;Direction=direction;coordinates=new(new(origin.x,origin.y,origin.z),new(direction.x,direction.y,direction.z));}
         // Double arithmetic before adding a distance avoids child-spawn float cancellation.
         internal double Distance(Vector3 spawn,Vector3 direction,double distance)=>
             coordinates.Project(new(spawn.x,spawn.y,spawn.z),new(direction.x,direction.y,direction.z),distance);
         internal bool Contains(Vector3 spawn,Vector3 direction)=>Vector3.Dot(Direction,direction)>.999999f&&Vector3.Cross(spawn-Origin,Direction).sqrMagnitude<1e-8f;
     }
+    private static bool flowWarning;
+    // Keep the original intersection orientation with the ray. Children may
+    // begin inside the same block and no longer carry its entry triangle.
+    private static double PlateFactor(NativeArmourBlockContext reached,IntervalRay ray,PlateStructure? plate,
+        int entity,int objectIndex,double at,ProtectionFactorTable table,ProtectionThreat threat,double angle)
+    {
+        double Fallback()=>table.ImpactFactor(threat,angle,reached.Rod);
+        if(plate==null||!table.Composer||!reached.Rod.Valid||threat!=ProtectionThreat.LongRod)return Fallback();
+        if(ray.Directed?.TryGetValue((entity,at),out double known)==true)return known;
+        try
+        {
+            var sim=reached.Sim;var fragment=sim.fragments[reached.Index];
+            var direction=fragment.direction.normalized;
+            for(int i=0;i<reached.IntersectionCount&&i<reached.Intersections.Length;i++)
+            {
+                var hit=reached.Intersections[i];
+                if(hit.objectIndex!=objectIndex||(hit.flags&IntersectionFlags.Enter)==0||
+                    Math.Abs(ray.Distance(fragment.spawnPoint,direction,hit.distance)-at)>1e-6)continue;
+                var toVehicle=Quaternion.Inverse(plate.VehicleTransform.Root.Rotation);
+                var shot=toVehicle*sim.SimToWorldSpaceDirection(direction);
+                var surface=sim.SimToWorldSpaceDirection(reached.Structure.GetIntersectionNormal(ref hit)).normalized;
+                bool fixedPlane=false;
+                if(SolidMarks.Answer(plate.Pointer.ToInt64(),out var mark,out _)==SolidMarkAnswer.Marked&&
+                    SolidLayerPlane.Read(mark.Name) is {} plane)
+                {
+                    var n=plane.Normal;var local=new Vector3(n.X,n.Y,n.Z);
+                    if(plate.Mirrored)
+                    {
+                        plate.GetMirrorMatrix(out var mirror);
+                        var entry=plate.transform.InverseTransformPoint(sim.SimToWorldSpacePoint(fragment.spawnPoint+direction*hit.distance));
+                        var p=plane.Point;var point=new Vector3(p.X,p.Y,p.Z);
+                        if((entry-mirror.MultiplyPoint3x4(point)).sqrMagnitude<(entry-point).sqrMagnitude)
+                            local=mirror.MultiplyVector(local);
+                    }
+                    surface=plate.transform.localToWorldMatrix.inverse.transpose.MultiplyVector(local).normalized;
+                    fixedPlane=true;
+                }
+                var normal=toVehicle*surface;
+                var result=table.DirectedRodFactor(angle,reached.Rod,new(shot.x,shot.y,shot.z),new(normal.x,normal.y,normal.z),fixedPlane);
+                (ray.Directed??=new())[(entity,at)]=result;
+                return result;
+            }
+        }
+        catch(Exception ex)
+        {
+            if(!flowWarning)Plugin.ModLog.LogWarning("[Composite] Using average layer angles. "+ex.Message);
+            flowWarning=true;
+        }
+        return Fallback();
+    }
+
     private static void ReachedIntervals(NativeArmourBlockContext reached,StructureIntersection first,StructureIntersection last)
     {
         // PerInterval replaces all legacy blended/overlap/skipped compensation: only confirmed own hits supply material.
@@ -58,9 +119,10 @@ internal static partial class NativeMaterialReactions
             foreach(var own in ConfirmedMaterialIntervals.Pair(boundaries))
                 if(!known.Any(k=>Math.Abs(k.Start-own.Start)<1e-6&&Math.Abs(k.End-own.End)<1e-6))known.Add(own);
             if(!solid||!known.Any(k=>k.End>start&&k.Start<end))continue;
-            ProtectionFactorTable? table=null;
+            ProtectionFactorTable? table=null;bool isPlate=false;PlateStructure? owner=null;
             if(RuntimeArmourResponses.TryResolvePlate(reached.Impact,sim,entity,out var component,out var spawn,out _)&&component.TryCast<PlateStructure>() is {} plate)
             {
+                isPlate=true;owner=plate;
                 material=plate.armourTechID;
                 if(!Usable(reached,plate,spawn,entity,material,reached.Impact.ArmourSnapshot?.Protection,out table))table=null;
                 label=table?.Label??material;
@@ -78,7 +140,7 @@ internal static partial class NativeMaterialReactions
             foreach(var interval in known)
             {
                 double factor;
-                if(table!=null)factor=table.Factor(threat,interval.Angle);
+                if(table!=null)factor=PlateFactor(reached,ray,owner,entity,id,interval.Start,table,threat,interval.Angle);
                 else
                 {
                     if(nativeRha is not {} own)continue;
@@ -89,7 +151,7 @@ internal static partial class NativeMaterialReactions
                     // Preserve native passive factors for simple/non-table members, including ERA material. Active ERA stays in Apply.
                     factor=own/multiplier;
                 }
-                candidates.Add(new(entity,material,label,interval.Start,interval.End,factor,interval.Angle,table==null?nativeRha:null));
+                candidates.Add(new(entity,material,label,interval.Start,interval.End,factor,interval.Angle,table==null?nativeRha:null,isPlate));
             }
         }
         if(!solid)return; // Air confirms geometry but never pays it.
@@ -97,7 +159,8 @@ internal static partial class NativeMaterialReactions
         var blockOm=blockProfile.obliquityExponent==1?0:ProtectionFactorTable.Overmatch(fragment.mass,fragment.speed,fragment.diameter,nativeLength,blockAngle);
         var blockMultiplier=ProtectionFactorTable.NativeRhaFactor(1,blockAngle,blockProfile.obliquityExponent,blockOm,blockProfile.apModifier);
         if(!(blockMultiplier>0))return;
-        var plan=ray.Ledger.Plan(start,end,candidates.Select(c=>c.NativeRha is {} native?c with{Factor=native/blockMultiplier}:c),nativeLength);
+        ray.BeginDart(reached);
+        var plan=ray.Ledger.Plan(start,end,candidates.Select(c=>c.NativeRha is {} native?c with{Factor=native/blockMultiplier}:c),nativeLength,ray.Wear.HasValue);
         if(plan==null)return;
         var selected=plan.Pieces.FirstOrDefault();
         var member=new Member(first.objectIndex,selected?.Entity??sim.objects[first.objectIndex].ID,null!,0,selected?.Material??"uncovered",null!,first,last,true);

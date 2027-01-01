@@ -1,5 +1,11 @@
 # Changelog — Sprocket Thermal Sight
 
+## Cold War Pack v1.6.0
+
+### BUG FIX
+- The automatic laser rangefinder now measures, displays and zeroes the gun out to 4,000 m. Touching manual sight elevation switches back to manual zeroing and its vanilla 1,000 m ceiling.
+- Restored the missing sight and crew console models, icons and part names in the pack: the commander's panoramic sight, driver and commander consoles, fire-control display and OES-OP sight.
+
 ## 0.5.4 — 2026-11-19
 
 - **Dubbele legacy-profielen verwijderd zonder oude tanks of saves te breken.** De vijf oude profielen (`thermalSightModel1`, `thermalSightModel2`, `thermalSightModel3`, `thermalSightMk3WhiteHot`, `thermalSightMk3BlackHot`) zijn uit de keuzelijst verwijderd. Een aliastabel (`aliases`) in catalogus v3 mapt zowel de vijf oude part-GUID's (gevalideerd tegen `ThermalAlias.LegacyPartGuids`) als opgeslagen profiel-id's (`sprocketThermalProfilesV1` en legacy single-profile key): Model 1 -> `tiGen1`, Model 2 -> `tiGen1Late`, Model 3 / Mk3 White Hot -> `tiGen2`, Mk3 Black Hot -> `tiGen2` met `blackHot: true`. `defaultProfileId` blijft `tiGen1`; de datumpoort blijft ongewijzigd.

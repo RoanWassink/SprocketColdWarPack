@@ -2,11 +2,11 @@
 
 Tactical AI gives AI-controlled tanks role-aware combat behaviour in Sprocket. At spawn, each AI vehicle is analysed and assigned one of six battlefield roles based on its armour, mobility, gun, depression, stabiliser, wheels, missiles, and smoke launchers.
 
-- Version: 0.1.5
+- Version: 0.1.6
 - Plugin GUID: `sprocket.tacticalai`
 - Needs: no other mod
 - Works together with: Expanded Ballistics (ammunition switching), Smoke Launchers (defensive smoke), AI Orders (player commands still take priority), and Sprocket Keybinds (Mod Settings).
-- Game version tested: 0.2.56.2
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

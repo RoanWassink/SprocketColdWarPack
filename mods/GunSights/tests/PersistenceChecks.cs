@@ -25,6 +25,19 @@ internal static class PersistenceChecks
     internal static void Run(Action<bool, string> check, Action<Action, string> reject, string fixtureDir)
     {
         // ------------------------------------------------------------ codec
+        var emes = new SightStateEntry(327, "de_emes15", null);
+        var withZoom = OurCapture(Array.Empty<KeyValuePair<string, JsonNode?>>(), new[] { emes with { StartLevel = 1 } });
+        var standard = Str(withZoom, SightStateData.Key)!;
+        var zoom = Str(withZoom, SightStateData.ZoomKey)!;
+        check(standard == SightStateData.Encode(new[] { emes }), "older readers keep the reticle");
+        var decoded = SightStateData.Decode(standard);
+        var zoomRows = SightStateData.ApplyZoom(decoded, zoom);
+        var restored = SightStateData.Plan(zoomRows, new Dictionary<int, int> { [327] = 888 }, id => SightCatalogue.Find(id) != null).Single();
+        check(restored.Sight == 888 && restored.Variant == emes.Variant && restored.StartLevel == 1 &&
+              SightCatalogue.Find(restored.Variant)!.Magnifications[restored.StartLevel] == 12, "EMES 15 starts at 12x after remapping");
+        foreach (var badZoom in new[] { null, "[", "[null]", zoom.Replace("de_emes15", "us_m70f"), zoom.Replace("327", "328") })
+            check(SightStateData.ApplyZoom(decoded, badZoom).Single() == emes, "missing or unrelated zoom keeps the saved sight");
+        check(Str(OurCapture(withZoom, decoded), SightStateData.ZoomKey) == null, "default zoom clears stale preference");
         var a = new SightStateEntry(357, "us_m70f", false);
         var b = new SightStateEntry(363, null, true);
         var c = new SightStateEntry(400, "de_tzf12a", null);
@@ -149,7 +162,12 @@ internal static class PersistenceChecks
         var objects = root["objects"]!.AsArray();
         var touched = new Dictionary<int, (int Sight, SightStateEntry Row)>();
         bool hadThermalKeys = original.Contains(ConsoleLinkData.Key) || original.Contains(ThermalProfileData.Key);
-        check(!original.Contains(SightStateData.Key), name + ": fixture has no Gun Sights envelope yet");
+        foreach (var obj in objects.OfType<JsonObject>().Where(o => o.ContainsKey(SightStateData.Key)))
+        {
+            var existing = SightStateData.Decode(obj[SightStateData.Key]!.GetValue<string>());
+            check(existing.Length > 0 && SightStateData.Decode(SightStateData.Encode(existing)).SequenceEqual(existing),
+                name + ": existing choices round-trip before replacing them");
+        }
         for (int i = 0; i < objects.Count; i++)
         {
             var obj = objects[i]!.AsObject();
@@ -184,7 +202,7 @@ internal static class PersistenceChecks
             if (!touched.TryGetValue(i, out var t)) { check(JsonNode.DeepEquals(originalObjects[i], robj), name + $": untouched object {i} unchanged"); continue; }
             var rows = SightStateData.Decode(robj[SightStateData.Key]!.GetValue<string>());
             check(rows.Single() == t.Row, name + $": Gun Sights row reads back on object {i}");
-            foreach (var p in originalObjects[i]!.AsObject().Where(p => !ObjectStateRows.Owned(p.Key)))
+            foreach (var p in originalObjects[i]!.AsObject().Where(p => !ObjectStateRows.Owned(p.Key) && !SightStateData.Owned(p.Key)))
                 check(JsonNode.DeepEquals(robj[p.Key], p.Value), name + $": key '{p.Key}' unchanged on object {i}");
             foreach (var key in new[] { ConsoleLinkData.Key, ThermalProfileData.Key })
                 if (originalObjects[i]!.AsObject().ContainsKey(key))

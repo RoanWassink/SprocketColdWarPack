@@ -490,6 +490,7 @@ internal static class FloppyMotionController
 
         int jetCount = FillAirflowJets(inst);
 
+        int previousSeparations = inst.Solver.SeparatedAnchorCount;
         inst.Solver.Step(
             dt,
             simTime,
@@ -503,6 +504,8 @@ internal static class FloppyMotionController
             ground,
             surfaceCollision,
             jetCount > 0 ? inst.JetBuffer.AsSpan(0, jetCount) : default);
+        if (inst.Solver.SeparatedAnchorCount > previousSeparations)
+            Plugin.ModLog.LogInfo($"[Cloth] Plate #{inst.Plate.VUID.Value} released distant anchors, total {inst.Solver.SeparatedAnchorCount}.");
 
         ReadOnlySpan<NVector> simSpan;
         var proxy = inst.Sheet.Proxy;

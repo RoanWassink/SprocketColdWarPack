@@ -48,6 +48,20 @@ internal static class AutoloaderVisuals
 
     private static readonly Dictionary<IntPtr, Visual> Models = new();
     private static readonly Dictionary<IntPtr, Visual> NativeModels = new();
+    internal static bool HitOccupied(AmmoRack rack,int stock,Vector3 start,Vector3 end)
+    {
+        var state=BustleRuntime.State(rack);
+        var centre=rack.boundsCollider?.Centre??Vector3.zero;
+        var path=LoaderIgnition.Path(rack.transform.InverseTransformPoint(start)-centre,
+            rack.transform.InverseTransformPoint(end)-centre);
+        if(Models.TryGetValue(rack.Pointer,out var v)&&v.Model.Slots==rack.Capacity)
+            return state.BeltFeed?path.HitsBelt(v.Model.Spec,stock):path.HitsRack(v.Model,stock);
+        var cannon=CarouselRuntime.Cannons(rack).FirstOrDefault(c=>c.VUID.Value==state.CannonId);
+        var spec=BustleRuntime.ModelSpec(state,cannon,rack.Capacity);
+        if(spec==null)return false;
+        if(state.BeltFeed)return path.HitsBelt(spec,stock);
+        return AutoloaderVisualPolicy.Supported(rack.Capacity)&&path.HitsRack(AutoloaderModelGeometry.Create(spec),stock);
+    }
     // Racks refused with a reason: retried by AmmoRack.Build, not by every renderer refresh.
     private static readonly HashSet<IntPtr> Refused = new();
     private static readonly Dictionary<IntPtr, float> Pending = new();

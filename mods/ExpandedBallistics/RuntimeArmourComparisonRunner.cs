@@ -39,7 +39,8 @@ internal static class RuntimeArmourComparisonRunner
         reason="The design or comparison settings changed; fire a new simulator sample.";
         try
         {
-            if(!RuntimeShellEra.IsActivePreviewOwner(target.Owner)||
+            if(target.ProjectileDependentComposites!=RuntimeGroupedProtection.ProjectileDependentComposites||
+                !RuntimeShellEra.IsActivePreviewOwner(target.Owner)||
                 target.Structure==null||target.Owner==null||target.Owner.gameObject==null||
                 target.Structure.StructureHash!=target.StructureHash||
                 (target.Structure.Position-target.StructurePosition).sqrMagnitude>1e-10f||

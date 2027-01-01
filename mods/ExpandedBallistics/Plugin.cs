@@ -36,6 +36,7 @@ public sealed class Plugin : BasePlugin
         RuntimeCassettePlateVisual.Configure(Config);
         CompositeModule.Load(BepInEx.Paths.ConfigPath);
         ShellFeature.Load(this);
+        RuntimeSandboxRange.Install(Config);
         ModSettingsBridge.Register(Config);
         var trajectoryOwner=new Harmony("sprocket.expandedballistics.original-trajectory");
         try

@@ -277,7 +277,10 @@ internal static partial class ComposerFillBlueprintEvidence
                 var o=ProtectionFactorTable.Build(new CassetteModel(presets.First(p=>p.Id=="t80u"),materials,reactions));
                 Check(Math.Abs(o.Factor(ProtectionThreat.LongRod,17)-o.Factor(ProtectionThreat.LongRod,17))<1e-15&&o.ProtectionMm(ProtectionThreat.LongRod,0)>0,"the table factor of an ordinary composite plate is read as before");
                 var gp=File.ReadAllText(Path.Combine(root,"NativeMaterialIntervals.cs"));
-                Check(gp.Contains("factor=table.Factor(threat,interval.Angle)",StringComparison.Ordinal),"the ordinary route (NativeMaterialIntervals.cs) still pays an ordinary plate with the table factor of the angle");
+                Check(gp.Contains("factor=PlateFactor(reached,ray,owner,entity,id,interval.Start,table,threat,interval.Angle)",StringComparison.Ordinal)&&
+                    gp.Contains("table.DirectedRodFactor(angle,reached.Rod",StringComparison.Ordinal)&&
+                    gp.Contains("table.ImpactFactor(threat,angle,reached.Rod)",StringComparison.Ordinal),
+                    "the ordinary route resolves the incoming dart direction and keeps the original angle fallback");
             }
 
             // ---------- 8. The switch and the old calculation ----------

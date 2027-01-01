@@ -10,7 +10,11 @@ internal sealed record PreparedCassetteLayer(CassetteLayer Layer,MaterialReactio
 internal readonly record struct CassetteEvaluation(bool InWindow,double WorkJ,double JetWorkMm,double ErosionShare,
     double ReservedWorkJ,double YawDegrees,Vector3 DisturbanceNormal,ulong ActiveLayers,bool Reverse=false,string? ScaleNote=null,
     double EffectiveAngleDegrees=0,double EffectiveThicknessMm=0,double RawAngleDegrees=0,string? TiltGroupText=null,double AngleGain=1,double AngleMaxDegrees=0)
-{ internal double TotalRodWorkJ=>WorkJ+ReservedWorkJ; }
+{
+    internal double TotalRodWorkJ=>WorkJ+ReservedWorkJ;
+    // Keep capacity before the reference projectile's energy cap.
+    internal double UncappedRodWorkJ {get;init;}=0;
+}
 internal readonly record struct CassetteHeshRetention(double Retention,double GapMm);
 
 internal sealed class CassetteModel
@@ -215,7 +219,7 @@ internal sealed class CassetteModel
         string threat,double diameterM,double incomingEnergyJ,bool intact,bool reverse=false)
         =>Evaluate(plateDepthMm,direction,normal,up,forward,new MaterialThreatTags("",threat),diameterM,incomingEnergyJ,intact,reverse);
     internal CassetteEvaluation Evaluate(double plateDepthMm,Vector3 direction,Vector3 normal,Vector3 up,Vector3 forward,
-        MaterialThreatTags threats,double diameterM,double incomingEnergyJ,bool intact,bool reverse=false,ThicknessMode thicknessMode=ThicknessMode.Uniform)
+        MaterialThreatTags threats,double diameterM,double incomingEnergyJ,bool intact,bool reverse=false,ThicknessMode thicknessMode=ThicknessMode.Uniform,bool diagnostics=true)
     {
         var minimum=thicknessMode==ThicknessMode.ToBackPlane?BackplaneThickness.MinimumMm:Preset.MinimumDepthMm;
         var maximum=thicknessMode==ThicknessMode.ToBackPlane?2*DepthMm:Preset.MaximumDepthMm;
@@ -254,19 +258,20 @@ internal sealed class CassetteModel
             if(j<=0&&mm<=0)continue;mask|=1UL<<i;groupMask|=1UL<<layer.Group;
             var layerWork=j+mm;
             if(layerWork>strongestWork){strongestWork=layerWork;effectiveAngle=angles[layer.Group];effectiveRaw=raws[layer.Group];effectiveThickness=layer.Layer.ThicknessMm*scale;strongestRecipe=recipe;}
-            if(threatScale.Value!=1&&j>strongest){strongest=j;note=ShortName(recipe)+" \u00D7"+threatScale.Value.ToString("0.##",CultureInfo.InvariantCulture);}
+            if(diagnostics&&threatScale.Value!=1&&j>strongest){strongest=j;note=ShortName(recipe)+" \u00D7"+threatScale.Value.ToString("0.##",CultureInfo.InvariantCulture);}
             joules+=j;jet+=mm;weightedShare+=j*w.ErosionShare;
             var r=j*w.DisturbanceShare;
             reserved+=r;yaw+=r*w.YawDegrees*(1+Math.Min(1,layer.GapBehindMm*scale/50));disturbance+=normals[layer.Group]*(float)r;
         }
         jet=Math.Min(jet,.75*work.JetBudgetMm);
         if(classic)joules=incomingEnergyJ*(1-Math.Pow(classicRetention,2/1.43));
+        double uncapped=joules;
         double cap=.75*Math.Max(0,incomingEnergyJ),multiplier=joules>cap?cap/joules:1;
         var erosion=joules>0?weightedShare/joules:0;
         var yawDegrees=reserved>0?yaw/reserved:0;reserved*=multiplier;joules*=multiplier;
         if(disturbance.LengthSquared()>1e-16f)disturbance=Vector3.Normalize(disturbance);else disturbance=normal;
         string? groupText=null;
-        if(strongestWork>=0&&System.Numerics.BitOperations.PopCount(groupMask)>1)
+        if(diagnostics&&strongestWork>=0&&System.Numerics.BitOperations.PopCount(groupMask)>1)
         {
             var parts=new List<string>();
             for(int g=0;g<Groups.Length;g++)
@@ -276,6 +281,7 @@ internal sealed class CassetteModel
         }
         return new(true,joules-reserved,jet,erosion,reserved,yawDegrees,disturbance,mask,reverse,note,
             strongestWork<0?0:effectiveAngle,effectiveThickness,strongestWork<0?0:effectiveRaw,groupText,
-            strongestRecipe is {Mode:"backed" or "sandwich"} cooperative?MaterialReactionModel.TaperFactor(cooperative,effectiveAngle):1,strongestRecipe?.MaximumAngleDegrees??0);
+            strongestRecipe is {Mode:"backed" or "sandwich"} cooperative?MaterialReactionModel.TaperFactor(cooperative,effectiveAngle):1,strongestRecipe?.MaximumAngleDegrees??0)
+            {UncappedRodWorkJ=rod?uncapped:0};
     }
 }

@@ -1,6 +1,31 @@
 # Making your own shell profiles
 
-This guide describes **v0.21.1**. Profiles do not change the cannon's propellant setting or visible ammunition model.
+## Try a detailed APFSDS round
+
+1. Select the cannon, open **Edit shells**, select a conventional APFSDS round and click **Duplicate**. Give the copy a name. The original stays available for comparison.
+2. Open **Body** and set **Dart behaviour** to **Detailed**. Start with the existing dimensions and zero sabot weight. This keeps the original launch speed while you try the new damage behaviour.
+3. Use **Test and compare darts**. **Flight** estimates how speed, energy and penetration change with distance. **Armour** tests one complete armour preset at a chosen angle. **Compare** puts two rounds through the same test using the same cannon. For gaps, reactive armour and backing plates on your vehicle, use the armour simulator.
+4. Save the copy and select it for the cannon. Fire at a sloped plate with another plate behind it. The combat report estimates how much of the dart remains and whether it tilted, bent or fractured.
+
+**Standard** is the default for existing rounds. You can switch back at any time. Changes to dimensions and density are ordinary shell edits and remain in effect. Millimetres apply to the selected gun. Fitting the round to a different gun scales the dimensions with the bore.
+
+Material buttons set density and how the dart responds under stress. You can change either value afterwards. Sabot weight is a percentage of dart weight. A heavier sabot can slow the launch and falls away at the muzzle. The loader still needs the full bore width. Check space for the projectile and charge separately in a carousel, or the complete round in a bustle.
+
+The range table estimates how quickly the flying dart slows down using its diameter and mass. On Sprocket 0.2.57.2, standard and detailed darts share that calibration. The game also varies drag with speed, so actual hits can differ from the table. Sprocket still handles the flight path, ricochets and fragments. To use the damage estimates in combat, keep **Projectile-dependent APFSDS protection** on and **Grouped block mode** set to **PerInterval** under **Protection** in Mod Settings.
+
+For JSON editing, add `"rodModel": "detailed"` to a conventional APFSDS round. Optional `rodResponse` values are `tough` (bends first), `balanced` (default) and `brittle` (cracks first). The optional `sabotMassPercent` accepts 0 to 100 and defaults to 0. Omit all three fields for standard behaviour.
+
+The original JSON guide below describes **v0.21.1**. Profiles do not change the cannon's propellant setting or visible ammunition model.
+
+## Set the direction of composite layers
+
+For a flat plate, use **Thickness only** or **Convert to layers**. Set **Tilt** and **Tilt toward (vehicle)** on the individual layers in the recipe. A 45° tilt up and a 45° tilt left can give different results against the same dart.
+
+For a closed shape, select **Solid block** in the composite armour editor. Choose **Follow surface** for a curved casting. The local surface where a dart enters determines how the layers face the shot. Existing blocks use this setting.
+
+For a wedge or a casting with a flat insert, select one face on the side you want to treat as the front. Choose **Parallel to face** and apply the recipe. The layers follow that plane across the block. The layer view shows their direction. To keep it when changing recipes, clear the face selection first. To change it, select a different face and apply again. Save the blueprint to keep your changes.
+
+These controls affect APFSDS with projectile-dependent protection and **PerInterval** enabled. They leave the mesh and its mass alone for a given recipe. Flat range comparisons use a generic impact angle. Live hits also account for the direction the dart travels relative to the layers.
 
 ## Add a shell
 

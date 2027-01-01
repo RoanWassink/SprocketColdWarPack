@@ -1,5 +1,10 @@
 # Changelog — Sprocket Tactical AI
 
+## Cold War Pack v1.6.0
+
+### BUG FIX
+- Hull-down AI gunners keep tracking targets behind a ridge while holding fire until the barrel actually clears the crest, cutting down on shots dumped straight into nearby dunes and slopes.
+
 ## 0.1.5 — 2026-11-30
 - Opgelost: AI-tanks die niet konden laden of schieten door een fout in de munitiemix of autolader van hun blueprint (zoals *Leopard 2a6-AMAP* met `40` patronen in een rek voor `33`, of *STRV-122A* met `36` patronen in een rek voor `33`, waardoor de autolader geblokkeerd bleef). Te grote munitiemixen bij AI-voertuigen worden nu in het gevecht automatisch in verhouding teruggebracht naar wat fysiek in de rekken/autolader past met behoud van alle granaattypes, niet-beschikbare of datum-geblokkeerde granaattypes worden automatisch vervangen door een passend type of standaardmunitie, en als een mix om een andere reden ongeldig is schakelt de AI direct over op zijn gewone rekken/autolader.
 - Verbeterd: ook een te vroege voertuigdatum op een AI-autolader of AI-raketwerper en een kapotte nulcapaciteit-toewijzing op een AI-autolader worden in het gevecht automatisch vrijgegeven, zonder opgeslagen blueprints op schijf te wijzigen (instelbaar onder *Mod Settings → Tactical AI → Advanced*).

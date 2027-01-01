@@ -306,7 +306,7 @@ internal static class ApheRules
     /// Fragment count, burst split (each call <= 32), volume, mass, and blast speed for a calibre and tuning factor
     /// (tuning = ApheSpallMultiplier / 4, so default tuning is 1.0).
     /// </summary>
-    internal static ApheBurstPlan Plan(double calibreMm, double tuning, ApheSettings s)
+    internal static ApheBurstPlan Plan(double calibreMm, double tuning, ApheSettings s,double? shellMassKg=null)
     {
         var ratio = Math.Clamp((double.IsFinite(calibreMm) && calibreMm > 0 ? calibreMm : 100) / 100.0, 0.2, 3.0);
         var scale = Math.Clamp(double.IsFinite(tuning) && tuning > 0 ? tuning : 1.0, 0.25, 3.0);
@@ -315,10 +315,20 @@ internal static class ApheRules
         var burstCalls = Math.Clamp((int)Math.Ceiling(totalCount / (double)NativeBurstCap), 1, 5);
         var perBurstCount = totalCount / (double)burstCalls;
         var totalMass = s.FragmentMassKgAt100Mm * Math.Pow(ratio, 2.5) * scale;
+        if(shellMassKg is >0&&double.IsFinite(shellMassKg.Value))totalMass=Math.Min(totalMass,shellMassKg.Value);
         var totalVolume = totalMass / SteelDensity;
         var perBurstVolume = totalVolume / burstCalls;
         var speed = Math.Clamp(s.FragmentSpeedMetersPerSecond * Math.Pow(ratio, 0.1), 250, 1800);
         return new(totalCount, burstCalls, perBurstCount, totalVolume, perBurstVolume, totalMass, speed);
+    }
+
+    // Interleave small splinters and heavy casing pieces across the existing
+    // directions. Each complete group weighs exactly four average fragments.
+    internal static double PieceMass(ApheBurstPlan plan,int i,int spawned)
+    {
+        double mean=plan.TotalMassKg/plan.TotalCount;
+        if(i>=spawned-spawned%4)return mean;
+        return mean*((i%4) switch{0=>.12,1=>1,2=>.38,_=>2.5});
     }
 
     /// <summary>

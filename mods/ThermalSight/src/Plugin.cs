@@ -103,6 +103,7 @@ public sealed class ThermalDriver : MonoBehaviour
         try { Runtime.Tick(); } catch (Exception ex) { Runtime.Fail(ex); }
         NightHud.Sync();
         try { Rangefinder.Tick(); } catch (Exception ex) { Rangefinder.Fail(ex); }
+        Rangefinder.RefreshDisplay();
         RangefinderAssets.Tick();
         LensAssets.Tick();
         ThermalModelAssets.Tick();

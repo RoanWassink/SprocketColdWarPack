@@ -17,6 +17,13 @@ public sealed class SightHud : MonoBehaviour
     private static Texture2D? texture;
     private static (string Id, float Scale, int Height) baked;
     private static int warnings;
+    private static readonly Lazy<Func<IntPtr,IntPtr,float,float>?> automaticRange=new(() =>
+    {
+        var type=AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("SprocketThermalSight.Rangefinder",false))
+            .FirstOrDefault(t=>t!=null);
+        return type?.GetMethod("DisplayRange",new[]{typeof(IntPtr),typeof(IntPtr),typeof(float)})
+            ?.CreateDelegate<Func<IntPtr,IntPtr,float,float>>();
+    });
 
     public void LateUpdate()
     {
@@ -73,7 +80,12 @@ public sealed class SightHud : MonoBehaviour
         lines.Add(powers.Length > 1
             ? $"{variant.Name}  {power}   [{string.Join(" | ", powers.Select(p => p.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)))}]"
             : $"{variant.Name}  {power}");
-        if (ScopeRuntime.ActiveScope is { } scope) lines.Add($"Range  {scope.GunConverganceDistance:0} m");
+        if (ScopeRuntime.ActiveScope is { } scope)
+        {
+            float dial=scope.GunConverganceDistance;
+            float metres=automaticRange.Value?.Invoke(scope.Pointer,sight.Pointer,dial)??dial;
+            lines.Add($"Range  {metres:0} m");
+        }
         var gun = ScopeRuntime.LinkedCannon(sight);
         if (gun?.Behaviour?.TryCast<WeaponBehaviour>() is { } weapon)
         {

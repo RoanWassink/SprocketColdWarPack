@@ -21,6 +21,8 @@ internal static class SightChoices
     internal const string SaveKey = "sprocketGunSightVariant";
     private static readonly Dictionary<IntPtr, string> chosen = new();
     private static readonly Dictionary<IntPtr, bool> follow = new();
+    private static readonly Dictionary<IntPtr, int> startingZoom = new();
+    private static readonly HashSet<IntPtr> authoritative = new();
     private static readonly HashSet<string> warned = new();
 
     internal static SightVariant Variant(GunnerSight sight)
@@ -32,6 +34,7 @@ internal static class SightChoices
     }
 
     internal static bool Saved(GunnerSight sight) => chosen.ContainsKey(sight.Pointer);
+    internal static int StartLevel(GunnerSight sight) => startingZoom.GetValueOrDefault(sight.Pointer);
 
     internal static bool IsAtgmGuidance(GunnerSight sight) =>
         string.Equals(sight.VehicleObject?.GUID, SightCatalogue.AtgmGuidanceSightGuid, StringComparison.OrdinalIgnoreCase);
@@ -54,15 +57,20 @@ internal static class SightChoices
     {
         string? id = chosen.TryGetValue(sight.Pointer, out var v) && SightStateData.ValidId(v) ? v : null;
         bool? f = IsAtgmGuidance(sight) ? null : FollowChoice(sight);
-        return id == null && f == null ? null : new SightStateEntry(sight.VUID.Value, id, f);
+        return id == null && f == null ? null : new SightStateEntry(sight.VUID.Value, id, f) { StartLevel = StartLevel(sight) };
     }
 
     /// <summary>
     /// Batch restore after InstantiateStructured: same store as Select and SetFollow, without the
     /// date gate (a saved identity stays authoritative, like the LoadData path). null clears.
     /// </summary>
-    internal static void Restore(GunnerSight sight, string? variant, bool? followGun)
+    internal static void Restore(GunnerSight sight, string? variant, bool? followGun, int level = 0)
     {
+        authoritative.Add(sight.Pointer);
+        browsingCountry.Remove(sight.Pointer);
+        if (level > 0 && SightCatalogue.Find(variant) is { } v && level < v.Magnifications.Length)
+            startingZoom[sight.Pointer] = level;
+        else startingZoom.Remove(sight.Pointer);
         if (variant == null) chosen.Remove(sight.Pointer); else chosen[sight.Pointer] = variant;
         if (followGun is { } f) follow[sight.Pointer] = f; else follow.Remove(sight.Pointer);
         ScopeRuntime.SightChanged(sight.Pointer);
@@ -109,12 +117,18 @@ internal static class SightChoices
     internal static void Select(GunnerSight sight, SightVariant variant)
     {
         if (!Available(sight, variant)) { WarnUnavailable(sight, variant); return; }
+        if (Variant(sight).Id != variant.Id) startingZoom.Remove(sight.Pointer);
+        authoritative.Add(sight.Pointer);
         chosen[sight.Pointer] = variant.Id;
         ScopeRuntime.SightChanged(sight.Pointer);
         Plugin.Log.LogInfo($"[Gun sights] Sight {sight.VUID.Value} set to {variant.Id} ({variant.Name}).");
     }
 
-    internal static void Clear() { chosen.Clear(); follow.Clear(); warned.Clear(); }
+    internal static void Clear()
+    {
+        chosen.Clear(); follow.Clear(); warned.Clear();
+        authoritative.Clear(); startingZoom.Clear(); browsingCountry.Clear();
+    }
 
     private static void Warn(string area, Exception ex)
     { if (warned.Add(area)) Plugin.Log.LogWarning($"[Gun sights] {area}: {ex.Message}"); }
@@ -136,7 +150,8 @@ internal static class SightChoices
     {
         try
         {
-            if (__instance.TryCast<GunnerSight>() is null) return;
+            // A late legacy component load must not erase a blueprint or designer choice.
+            if (__instance.TryCast<GunnerSight>() is null || authoritative.Contains(__instance.Pointer)) return;
             chosen.Remove(__instance.Pointer);
             var entries = __0.GetEnumerator();
             while (entries.MoveNext())
@@ -152,7 +167,13 @@ internal static class SightChoices
     }
 
     [HarmonyPostfix, HarmonyPatch(typeof(VehicleComponent), nameof(VehicleComponent.ReleaseInternal))]
-    private static void Release(VehicleComponent __instance) { chosen.Remove(__instance.Pointer); follow.Remove(__instance.Pointer); }
+    private static void Release(VehicleComponent __instance)
+    {
+        var key = __instance.Pointer;
+        chosen.Remove(key); follow.Remove(key); startingZoom.Remove(key);
+        authoritative.Remove(key); browsingCountry.Remove(key);
+        ScopeRuntime.SightChanged(key);
+    }
 
     // ------------------------------------------------------------------ inspector
     private static bool open = true;
@@ -207,6 +228,17 @@ internal static class SightChoices
                 else
                     ui.InfoField("No sight of this country is available on this vehicle date.", 2,
                         new UnityEngine.Color(.6f, .6f, .6f));
+
+                if (index >= 0 && current.Magnifications.Length > 1)
+                    ui.Dropdown("Starting zoom", List(current.Magnifications.Select(m => m.ToString("0.##") + "×").ToArray()),
+                        StartLevel(sight), Action(i =>
+                        {
+                            if (i < 0 || i >= current.Magnifications.Length || sight.VehicleObject.Released ||
+                                Variant(sight).Id != current.Id || !Available(sight, current)) return;
+                            Select(sight, current);
+                            startingZoom[sight.Pointer] = i;
+                            __instance.RequestRedraw();
+                        }), "Saved with this sight. Use the mouse wheel to change zoom during play.");
 
                 // Too-early variants stay visible but cannot be chosen; grey text
                 // with their own start date is the picker's disabled state.

@@ -59,13 +59,24 @@ internal static class CassetteImpactPath
     internal static AirGapOutcome AirGap(bool pending,bool claimed,bool nextBlock,bool nextHasPlate)=>
         !pending?AirGapOutcome.None:claimed?AirGapOutcome.Claimed:!nextBlock?AirGapOutcome.Ended:
         nextHasPlate?AirGapOutcome.SamePlate:AirGapOutcome.Skipped;
+    private const double PassiveExponent=.715;
     // Native passive law measured in 0.22.15: P_out = P_in (1 - L/P_in)^0.715.
     internal static double NativePassive(double beforeMm,double resistanceMm)
     {
         if(!double.IsFinite(beforeMm)||beforeMm<=0)return 0;
         if(!double.IsFinite(resistanceMm)||resistanceMm<=0)return beforeMm;
         if(resistanceMm>=beforeMm)return 0;
-        return beforeMm*Math.Pow(1-resistanceMm/beforeMm,.715);
+        return beforeMm*Math.Pow(1-resistanceMm/beforeMm,PassiveExponent);
+    }
+    // A long rod pays the rated mm of each confirmed armour interval once.
+    // Encode the intended residual for native's nonlinear speed reduction.
+    // Keep the true stopping depth and any non-plate portion of a mixed block.
+    internal static double NativeRodCharge(double beforeMm,double totalMm,double plateMm)
+    {
+        if(!(beforeMm>totalMm&&totalMm>0&&plateMm>0&&double.IsFinite(beforeMm)&&double.IsFinite(plateMm)))return totalMm;
+        var afterPlate=beforeMm-Math.Min(plateMm,totalMm);
+        var target=NativePassive(afterPlate,Math.Max(0,totalMm-plateMm));
+        return Math.Clamp(beforeMm*(1-Math.Pow(target/beforeMm,1/PassiveExponent)),totalMm,beforeMm);
     }
     // Remaining plate path after native stopped at the other component, minus what native charged it as that component.
     // 0.22.28: plateRha is the plate's table factor (×RHA per mm of path).

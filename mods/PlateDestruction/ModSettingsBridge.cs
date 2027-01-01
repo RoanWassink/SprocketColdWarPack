@@ -69,8 +69,8 @@ internal static class ModSettingsBridge
             Add(p.BreakTrackOnWheelLoss,"Destruction","Snap track on wheel/sprocket loss",visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
             Add(p.SimulateMissingWheels,"Destruction","Simulate missing wheels in physics",visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
             Add(p.RunningGearStrength,"Destruction","Roadwheel & suspension strength",step:5f,advanced:true,visibleWhen:()=>p.RunningGearDestructionEnabled.Value);
-            Add(p.CannonDetachEnabled,"Destruction","Detach & drop cannon on mount loss / heavy blast");
-            Add(p.CannonMountStrength,"Destruction","Cannon & mantlet mount strength",step:10f,advanced:true,visibleWhen:()=>p.CannonDetachEnabled.Value);
+            Add(p.CannonDetachEnabled,"Destruction","Break barrels and drop guns on mount loss");
+            Add(p.CannonMountStrength,"Destruction","Barrel break strength",step:10f,advanced:true,visibleWhen:()=>p.CannonDetachEnabled.Value);
             Add(p.ModuleDestructionEnabled,"Destruction","Destroy engine, transmission, modules & fittings");
             Add(p.ModuleIncludeOpticsAndHatches,"Destruction","Include optics, cupolas & hatches",visibleWhen:()=>p.ModuleDestructionEnabled.Value);
             Add(p.PowertrainStrength,"Destruction","Engine & transmission blast strength",step:10f,advanced:true,visibleWhen:()=>p.ModuleDestructionEnabled.Value);

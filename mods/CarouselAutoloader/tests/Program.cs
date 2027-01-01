@@ -1,6 +1,18 @@
 using SprocketCarouselAutoloader;
 int count = 0;
 void Check(bool condition, string label) { count++; if (!condition) throw new Exception(label); }
+AmmoContactTests.Run(Check);
+if(args.Contains("--contact"))
+{
+    MixedAutoloaderTests.Run(Check);
+    var policy=new CarouselDamagePolicy();
+    Check(!policy.ShouldApply(0,100,100)&&!policy.CommitIgnition(0),"empty storage");
+    Check(policy.ShouldApply(1,100,100)&&policy.CommitIgnition(1)&&!policy.CommitIgnition(1),"last round only once");
+    policy.ResetForNewPlay();
+    Check(policy.ShouldApply(1,100,100),"new play resets ignition");
+    Console.WriteLine($"Contact and mixed loader tests passed: {count}");
+    return;
+}
 // Focused HUD runner: does not execute unrelated model/refill suites.
 if (args.Contains("--hud"))
 {

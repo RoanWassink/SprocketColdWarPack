@@ -5,7 +5,7 @@ Carousel Autoloader adds dated autoloader mechanisms to Sprocket: a bustle, a se
 - Version: 0.3.6
 - Needs: no other mod
 - Works better with: Sprocket UI Kit for the display, and Sprocket Expanded Ballistics for mixed ammunition, round sizes and the display position under its AMMO panel
-- Game version tested: 0.2.56.2
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

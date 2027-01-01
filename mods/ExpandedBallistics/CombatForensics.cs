@@ -61,7 +61,7 @@ internal sealed record ForensicModule(int Layer,string Name,double? EntryMm,doub
 internal sealed record ForensicEnvelope(bool Perforated,IReadOnlyList<int> ArmourLayers,int FirstLayer,double? EntryMm,string Compartment,IReadOnlyList<ForensicModule> Modules)
 {
     internal static readonly ForensicEnvelope None=new(false,System.Array.Empty<int>(),0,null,"",System.Array.Empty<ForensicModule>());
-    /// <summary>The additional protection (mm RHA-eq) that preventing perforation required: the residual on entry into the compartment, else 0.</summary>
+    /// <summary>Legacy report field for residual penetration at compartment entry. No extra plate was simulated.</summary>
     internal double RequiredMm=>Perforated&&EntryMm is {} e?e:0;
 }
 internal sealed record ForensicModel(int Number,string Outcome,string Colour,string Explanation,string Context,
@@ -84,6 +84,8 @@ internal sealed record ForensicModel(int Number,string Outcome,string Colour,str
     internal string BetweenLabel=>UnattributedMm is {} u&&u<0?"Increase between layers":"Reduction between layers";
     internal IReadOnlyList<ForensicArray> ArrayRuns=>Arrays??System.Array.Empty<ForensicArray>();
     internal ForensicEnvelope Protection=>Envelope??ForensicEnvelope.None;
+    internal string ShotLine {get;init;}="";
+    internal string Headline {get;init;}="";
     /// <summary>0.22.43: the residual row names the last layer of the main charge ("Residual penetration behind layer 16").</summary>
     internal string RestLabel=>Layers.LastOrDefault(l=>l.Stage!="Precursor") is {} last?$"Residual penetration behind layer {last.Number}":ResidualLabel;
 }
@@ -241,6 +243,14 @@ internal static class CombatForensics
             {
                 double paidMm=ownPaid.Sum(p=>p.LengthMm);
                 if(path is {} facePath&&paidMm>facePath*2&&paidMm-facePath>=10){path=paidMm;pathFromIntervals=true;}
+                // Older reports could label a short steel crossing with its exit
+                // face. Draw only the confirmed path and leave the raw report intact.
+                else if(!info.Combined&&info.Parts.Count==1&&armour[0].MaterialId=="rha"&&ownPaid.Length==1&&
+                    path is {} recorded&&recorded>paidMm*2&&recorded-paidMm>=10&&double.IsFinite(ownPaid[0].Angle))
+                {
+                    path=paidMm;pathFromIntervals=true;
+                    info=info with{Parts=new[]{armour[0] with{ThicknessMm=null,AngleDegrees=ownPaid[0].Angle}}};
+                }
             }
             var plateStop=events.Select(LayeredPlateReport.ReadStop).FirstOrDefault(x=>x!=null);
             if(plateStop==null&&stop&&info.AirGapMm==null&&armour.Length==1&&sub is {Count:>0}&&moduleLayers==null&&before is >0&&ownPaid.Length>0)
@@ -410,6 +420,7 @@ internal static class CombatForensics
         double? unattributed=initial!=null&&residual!=null&&!ricochet?initial-residual-mainLayers.Sum(l=>l.AbsorbedMm??0):null;
         string Pct(double? mm)=>initial is >0&&mm is {} v?$" ({N(100*v/initial)} % of initial penetration)":"";
         var firstModule=perforated?layers[envelope.FirstLayer-1]:null;
+        bool backingStop=stopped&&!perforated&&shot.Events.Any(e=>e.Kind=="nativeStop"&&e.Text==DartBacking.Stop);
         string explanation;
         if(hasBlastBreach)
         {
@@ -452,11 +463,16 @@ internal static class CombatForensics
             else if(residual is >0&&mainLayers.LastOrDefault() is {} last)explanation+=$"; residual penetration {N(residual)} mm RHA-eq behind layer {last.Number}{Pct(residual)}.";
             else explanation+=".";
         }
+        else if(backingStop)explanation=DartBacking.Stop+". No penetration left.";
         else if(stopped)explanation=(stopLayer!=null?$"Projectile arrested in {StopRef(stopLayer)}":"Projectile arrested")+"; residual penetration 0 mm RHA-eq.";
         else if(ricochet)explanation="Ricochet"+(ricochetLayer!=null?$" at {Ref(ricochetLayer)}"+(Obliquity(ricochetLayer) is {} theta?$", obliquity {N(theta)}°":""):"")+".";
         else if(outcome==HitBlockBuilder.Penetrated&&residual is {} res)explanation=$"Perforation: residual penetration {N(res)} mm RHA-eq behind the armour{Pct(res)}.";
         else{var last=mainLayers.LastOrDefault()??layers[^1];explanation=$"Last measured layer: {Ref(last)}"+(last.Before is {} entry?$", entry penetration {N(entry)} mm RHA-eq":"")+".";}
         var findings=new List<string>{explanation};var advice=new List<string>();
+        foreach(var reading in raw.Events.Where(e=>e.Kind=="dartState"))
+            findings.Add($"Plate #{reading.RelatedEntity}. {reading.Text}");
+        if(ricochet&&envelope.Perforated&&envelope.FirstLayer<ricochetLayer?.Number)
+            findings.Add($"Residual penetration {N(envelope.EntryMm)} mm RHA-eq on entry into the {envelope.Compartment} before ricochet.");
         var damage=damageSummary.HasCauseGroups
             ?(damageSummary.Line(shot.CrewTotal) is {Length:>0} grouped?grouped+".":ForensicModel.NoDamage+".")
             :Effects(damageSummary,shot.CrewTotal);
@@ -503,7 +519,7 @@ internal static class CombatForensics
             foreach(var l in layers.Where(l=>EraText(l).Length>0))
                 findings.Add($"Layer {l.Number}: {EraText(l)}"+(l.Era=="ERA activated"&&l.EraMm is >0?$"; ERA reduction {N(l.EraMm)} mm RHA-eq":"")+".");
             // Obliquity is stated where it lengthens the path by at least 5 % (1 / cos θ ≥ 1.05, θ ≥ 17.8°).
-            var angled=layers.Where(l=>l.GapMm==null&&!l.NativeSolid).SelectMany(l=>l.Parts.Where(p=>p.Armour&&p.AngleDegrees>0&&Path(p) is {} los&&los>=1.05*p.ThicknessMm).Select(p=>(l.Number,p))).ToArray();
+            var angled=layers.Where(l=>l.GapMm==null&&!l.NativeSolid&&!l.PathFromIntervals).SelectMany(l=>l.Parts.Where(p=>p.Armour&&p.AngleDegrees>0&&Path(p) is {} los&&los>=1.05*p.ThicknessMm).Select(p=>(l.Number,p))).ToArray();
             if(angled.Length>0)
             {
                 var item=angled.OrderByDescending(x=>Path(x.Item2)-x.Item2.ThicknessMm).First();var p=item.Item2;
@@ -560,11 +576,23 @@ internal static class CombatForensics
         var spent=layers.Where(l=>l.Era=="ERA already spent").ToArray();
         if(spent.Length>0)advice.Add($"The ERA element at {LayerList(spent)} had been initiated by an earlier impact; this projectile met the remaining layers only.");
         string speed=shot.SpeedMps is {} mps?$", {N(mps)} m/s":"";
+        if(shot.TargetStationMetres is >0)speed+=$", {shot.TargetStationMetres} m target";
         string context=pureBlast&&blast!=null
             ?$"Impact {shot.Number}: {(blast.CalibreMm is >0?$"{N(blast.CalibreMm)} mm ":"")}{blastKindLabel}{speed} → {shot.Target??"target vehicle"} · {blast.PrimaryPlateName}"+(blast.PrimaryThicknessMm is >0?$" ({N(blast.PrimaryThicknessMm)} mm {blast.PrimaryMaterial}"+(blast.PrimaryObliquityDeg is {} ang?$" at {N(ang)}°":"")+")":"")
             :$"Impact {shot.Number}: {shot.Profile}{speed} → {shot.Target??"target vehicle"}."+(layers.Count>0?" Layers: "+string.Join(" → ",layers.Select(l=>$"{l.Number} {Short(l)}")):"");
         return new(shot.Number,outcome,hasBlastBreach?HitBlockBuilder.BreachColour:stopped&&!perforated?"#e07a4f":block.Colour,explanation,context,layers,initial,residual,restPct,unattributed,findings,advice,damage,hidden,arrays,
-            envelope,stopped,null,blast,damageSummary);
+            envelope,stopped,null,blast,damageSummary)
+        {
+            ShotLine=$"{shot.Profile}   →   {shot.Target??"Target"}"+
+                (shot.TargetStationMetres is >0?$"     ·     {shot.TargetStationMetres} m":"")+
+                (shot.SpeedMps is {} speedAtHit?$"     ·     {N(speedAtHit)} m/s":""),
+            Headline=hasBlastBreach||pureBlast||layers.Count==0?explanation:
+                backingStop?DartBacking.Stop:
+                ricochet?explanation:
+                (perforated?$"Reached the {envelope.Compartment}. ":"")+
+                (stopped?stopLayer!=null?$"Stopped in {StopRef(stopLayer)}.":"The projectile stopped.":
+                    perforated?"":outcome==HitBlockBuilder.Penetrated?"Passed through the armour.":explanation)
+        };
     }
     /// <summary>
     /// 0.22.72 (presentation only): what the report recorded for the internal modules of one layer, from the "interaction" events of the shot ("Crew member Gunner killed",

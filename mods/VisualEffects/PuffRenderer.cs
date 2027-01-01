@@ -15,7 +15,8 @@ namespace SprocketVisualEffects;
 internal sealed class PuffRenderer
 {
     private readonly Puff[] pool;
-    private int next;
+    private readonly PuffState[] states;
+    private int next,uploaded;
     private readonly GameObject root;
     private readonly Mesh mesh;
     private readonly Material material;
@@ -35,12 +36,19 @@ internal sealed class PuffRenderer
     private string loggedSun="";
     internal string SunSource{get;private set;}="fallback";
     internal int LastLive{get;private set;}
+    // Screens have a fixed, independent budget. Keep the shot slider's cap.
     internal PuffRenderer(Transform parent,Material source,int capacity)
+        :this(parent,source,EffectMath.PuffCapacity(capacity),false) {}
+    internal PuffRenderer(Transform parent,Material source)
+        :this(parent,source,PuffMath.ScreenSlots*PuffMath.ScreenLayers,true) {}
+    private PuffRenderer(Transform parent,Material source,int n,bool screens)
     {
-        var n=EffectMath.PuffCapacity(capacity);
         pool=new Puff[n];
+        states=new PuffState[n];
         for(var i=0;i<n;i++)pool[i].Life=0;                       // all slots dead
         material=new Material(source){hideFlags=HideFlags.HideAndDontSave,renderQueue=3001};
+        // The shared material softens over 1.5 m, swallowing the source jet.
+        if(screens)material.SetFloat("_SoftDistance",.02f);
         root=new GameObject("Visual effects puffs"){hideFlags=HideFlags.HideAndDontSave};
         root.transform.SetParent(parent,false);
         mesh=new Mesh{hideFlags=HideFlags.HideAndDontSave};mesh.MarkDynamic();
@@ -63,20 +71,42 @@ internal sealed class PuffRenderer
         root.SetActive(false);
     }
     // Spawns one shot (smoke out of the muzzle, dust ring at the ground point if any).
-    internal string Emit(Vector3 muzzle,Vector3 forward,Vector3 up,float scale,Vector3? ground,float cameraDistance)
+    internal string Emit(Vector3 muzzle,Vector3 forward,Vector3 up,float scale,Vector3? ground,float cameraDistance,Vector3? launcherFront=null)
     {
         if(disposed)return "off";
         var now=Time.time;
         var lod=cameraDistance>500?.25f:cameraDistance>150?.5f:1f;   // distance LOD
         Span<Puff> tmp=stackalloc Puff[64];
         var t=Tuning;
-        PuffMath.SpawnSmoke(rng,N(muzzle),N(forward),N(up),scale,now,t,tmp,out var smoke);
+        int smoke;
+        if(launcherFront.HasValue)
+            PuffMath.SpawnLauncher(rng,N(muzzle),N(launcherFront.Value),N(forward),N(up),scale,now,t,tmp,out smoke);
+        else PuffMath.SpawnSmoke(rng,N(muzzle),N(forward),N(up),scale,now,t,tmp,out smoke);
         var keepSmoke=smoke==0?0:Math.Max(2,(int)(smoke*lod));
-        for(var i=0;i<keepSmoke;i++)Put(tmp[i]);
+        for(var i=0;i<keepSmoke;i++)
+        {
+            if(!launcherFront.HasValue)tmp[i].Peak*=1.32f;
+            Put(tmp[i]);
+        }
         var dustCount=0;
         if(ground.HasValue&&lod>=.5f)
         {
             PuffMath.SpawnDust(rng,N(ground.Value),N(forward),scale,now,t,tmp,out dustCount);
+            if(launcherFront.HasValue)
+            {
+                dustCount=(dustCount+2)/3;
+                for(int i=0;i<dustCount;i++)
+                {
+                    ref var puff=ref tmp[i];
+                    puff.Born+=.075f;
+                    puff.V0*=.38f;
+                    puff.S0*=.25f;
+                    puff.S1*=.43f;
+                    puff.Quad*=.43f;
+                    puff.Peak*=.48f;
+                    puff.Life*=.65f;
+                }
+            }
             dustCount=(int)(dustCount*lod);
             for(var i=0;i<dustCount;i++)Put(tmp[i]);
         }
@@ -101,11 +131,11 @@ internal sealed class PuffRenderer
     }
     internal int EmitHeat(Vector3 pos,Vector3 outward,float scale,float fireMul,float cameraDistance,float countMul=1f)
     {
-        if(disposed||cameraDistance>850||countMul<=0f)return 0;
-        var lod=(cameraDistance>240?.55f:1f)*countMul;
+        if(disposed||countMul<=0f)return 0;
+        var lod=(cameraDistance>850?.25f:cameraDistance>240?.55f:1f)*countMul;
         Span<Puff> tmp=stackalloc Puff[24];
         PuffMath.SpawnHeatPuffs(rng,N(pos),N(outward),scale,Time.time,fireMul,tmp,out var count);
-        return CommitPuffs(tmp,count,lod,Math.Max(1,(int)MathF.Round(3f*countMul)));
+        return CommitPuffs(tmp,count,lod,Math.Max(1,(int)MathF.Round(3f*countMul)),true);
     }
     internal int EmitHesh(Vector3 pos,Vector3 outward,float scale,float fireMul,float cameraDistance,float countMul=1f)
     {
@@ -113,12 +143,19 @@ internal sealed class PuffRenderer
         var lod=(cameraDistance>700?.35f:cameraDistance>220?.6f:1f)*countMul;
         Span<Puff> tmp=stackalloc Puff[32];
         PuffMath.SpawnHeshPuffs(rng,N(pos),N(outward),scale,Time.time,fireMul,tmp,out var count);
-        return CommitPuffs(tmp,count,lod,Math.Max(2,(int)MathF.Round(4f*countMul)));
+        return CommitPuffs(tmp,count,lod,Math.Max(2,(int)MathF.Round(4f*countMul)),true);
     }
-    private int CommitPuffs(Span<Puff> tmp,int count,float lod,int minCount)
+    internal int EmitAphe(Vector3 pos,float scale,float fireMul,float cameraDistance,float countMul)
+    {
+        if(disposed||countMul<=0f)return 0;
+        Span<Puff> tmp=stackalloc Puff[8];
+        PuffMath.SpawnAphePuffs(rng,N(pos),scale,Time.time,fireMul,tmp,out var count);
+        return CommitPuffs(tmp,count,(cameraDistance>700?.375f:1f)*countMul,1,true);
+    }
+    private int CommitPuffs(Span<Puff> tmp,int count,float lod,int minCount,bool distributed=false)
     {
         var keep=Math.Min(count,Math.Max(minCount,(int)MathF.Round(count*lod)));
-        for(var i=0;i<keep;i++)Put(tmp[i]);
+        for(var i=0;i<keep;i++)Put(tmp[distributed?PuffMath.SampleIndex(i,keep,count):i]);
         root.SetActive(true);
         return keep;
     }
@@ -135,14 +172,12 @@ internal sealed class PuffRenderer
     }
     internal int EmitArmourImpact(Vector3 pos,Vector3 normal,float scale,bool ricochet,float cameraDistance,float countMul=1f)
     {
-        if(disposed||cameraDistance>700||countMul<=0f)return 0;
-        var lod=(cameraDistance>220?.55f:1f)*countMul;
+        if(disposed||countMul<=0f)return 0;
+        // The global impact distance was already checked by the caller.
+        var lod=(cameraDistance>700?.32f:cameraDistance>220?.60f:1f)*countMul;
         Span<Puff> tmp=stackalloc Puff[16];
         PuffMath.SpawnArmourImpactPuffs(rng,N(pos),N(normal),scale,Time.time,ricochet,tmp,out var count);
-        var keep=Math.Min(count,Math.Max(1,(int)MathF.Round(count*lod)));
-        for(var i=0;i<keep;i++)Put(tmp[i]);
-        root.SetActive(true);
-        return keep;
+        return CommitPuffs(tmp,count,lod,countMul>=.5f?2:1);
     }
     internal int EmitCookoff(Vector3 pos,float scale,float fireMul,float cameraDistance)
     {
@@ -159,34 +194,64 @@ internal sealed class PuffRenderer
     internal void UpdateFrame(float now,Camera? camera)
     {
         if(disposed||!root.activeSelf)return;
-        if(camera==null){root.SetActive(false);return;}
+        if(camera==null)return; // A camera handoff must not cancel the pending shot.
         var cam=camera.transform.position;
-        var up=NV.UnitY;var live=0;
+        var up=NV.UnitY;var live=0;bool pending=false;
         for(var i=0;i<pool.Length;i++)
         {
             if(pool[i].Life<=0)continue;
             var age=now-pool[i].Born;
             if(age>=pool[i].Life){pool[i].Life=0;continue;}
-            if(age<=0)continue;
+            if(age<=0){pending=true;continue;}
             var c=PuffMath.State(pool[i],now,Wind,up);if(c==null)continue;
+            states[i]=c.Value;
             var d=(U(c.Value.Center)-cam).sqrMagnitude;
             keys[live]=-d;order[live]=i;live++;                     // far first
         }
         LastLive=live;
         if(live==0)
         {
+            // Setup and Update often have identical Time.time. The next
+            // update still needs to run for particles born now or later.
             if(meshDirty){Clear(false);meshDirty=false;}
-            root.SetActive(false);return;
+            root.SetActive(pending);return;
         }
+        Upload(now,cam,live);
+    }
+    // Only called on the independent grenade mesh, never on the shot ring.
+    internal void DrawScreens(Vector4[] screens,Camera camera)
+    {
+        var cam=camera.transform.position;
+        int live=0;
+        for(int slot=0;slot<screens.Length;slot++)
+        {
+            var v=screens[slot];
+            if(!float.IsFinite(v.w)||v.w<=0||v.w>=25)continue;
+            var center=new NV(v.x,v.y,v.z);
+            for(int j=0;j<PuffMath.ScreenLayers;j++)
+            {
+                var s=PuffMath.ScreenState(center,v.w,slot,j,Wind,out int slice);
+                if(s.Alpha<=0)continue;
+                pool[live].Slice=slice;pool[live].Style=6;states[live]=s;
+                keys[live]=-(U(s.Center)-cam).sqrMagnitude;
+                order[live]=live;live++;
+            }
+        }
+        LastLive=live;
+        root.SetActive(live>0);
+        if(live>0)Upload(Time.time,cam,live);
+    }
+    private void Upload(float now,Vector3 cam,int live)
+    {
         Array.Sort(keys,order,0,live);
         UpdateSun(now);
-        for(var k=0;k<pool.Length;k++)
+        for(var k=0;k<Math.Max(live,uploaded);k++)
         {
             var b=k*4;
             if(k<live)
             {
                 ref var p=ref pool[order[k]];
-                var s=PuffMath.State(p,now,Wind,up)!.Value;
+                var s=states[order[k]];
                 var centre=U(s.Center);
                 var br=Tuning.SmokeBrightness;
                 var tint=p.Style switch
@@ -196,6 +261,7 @@ internal sealed class PuffRenderer
                     3=>new Color(EffectMath.PuffDirtR,EffectMath.PuffDirtG,EffectMath.PuffDirtB,s.Dissolve),
                     4=>new Color(EffectMath.PuffScorchR,EffectMath.PuffScorchG,EffectMath.PuffScorchB,s.Dissolve),
                     5=>new Color(EffectMath.PuffCookoffR,EffectMath.PuffCookoffG,EffectMath.PuffCookoffB,s.Dissolve),
+                    6=>new Color(.71f*br,.72f*br,.74f*br,s.Dissolve),
                     _=>p.Dust?new Color(EffectMath.PuffDustR,EffectMath.PuffDustG,EffectMath.PuffDustB,s.Dissolve)
                              :new Color(EffectMath.PuffSmokeR*br,EffectMath.PuffSmokeG*br,EffectMath.PuffSmokeB*br,s.Dissolve)
                 };
@@ -208,6 +274,7 @@ internal sealed class PuffRenderer
             }
             else for(var c=0;c<4;c++){uv3[b+c]=Vector2.zero;verts[b+c]=cam;}   // dead slot: collapsed, invisible
         }
+        uploaded=live;
         mesh.vertices=verts;mesh.uv2=uv1;mesh.uv3=uv2;mesh.uv4=uv3;mesh.colors=cols;
         mesh.bounds=new Bounds(cam,Vector3.one*6000);              // vertex shader expands quads; never cull
         meshDirty=true;
@@ -255,6 +322,7 @@ internal sealed class PuffRenderer
         if(disposed)return;
         if(killPuffs)for(var i=0;i<pool.Length;i++)pool[i].Life=0;
         for(var i=0;i<uv3.Length;i++)uv3[i]=Vector2.zero;
+        uploaded=0;
         mesh.uv4=uv3;
         root.SetActive(false);
     }

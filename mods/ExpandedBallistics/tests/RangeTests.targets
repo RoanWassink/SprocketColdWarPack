@@ -1,0 +1,8 @@
+<Project>
+  <!-- The range suite uses UI drawing models but no game audio or recorded ATGM sessions. -->
+  <ItemGroup>
+    <Compile Include="../../UiKit/Core/*.cs" LinkBase="KitCore" />
+    <EmbeddedResource Remove="../audio/*.wav;fixtures/tow-wire-regression.json" />
+    <None Remove="fixtures/last-session-0227.json" />
+  </ItemGroup>
+</Project>

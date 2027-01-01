@@ -268,10 +268,10 @@ internal static class Feat02298ReportPolishTests
                     .Sum(f=>File.ReadLines(f).Count(l=>l.Contains("[HarmonyPatch",StringComparison.Ordinal)));
                 Check(hooks==48,$"6 Non-test [HarmonyPatch line count stays 48 (actual={hooks})");
 
-                Check(Read("Plugin.cs").Contains("\"0.22.113\"",StringComparison.Ordinal)
-                    &&Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.113</Version>",StringComparison.Ordinal)
-                    &&Read("RELEASE-NOTES.md").Contains("## 0.22.113",StringComparison.Ordinal),
-                    "6 Plugin.cs, csproj, and RELEASE-NOTES.md carry version 0.22.113");
+                var version=XDocument.Parse(Read("SprocketExpandedBallistics.csproj")).Descendants("Version").Single().Value;
+                Check(Read("Plugin.cs").Contains("\""+version+"\"",StringComparison.Ordinal)
+                    &&Read("RELEASE-NOTES.md").Contains("## "+version,StringComparison.Ordinal),
+                    "6 Plugin.cs, csproj, and RELEASE-NOTES.md agree on "+version);
             }
 
             // ================= 7. Live saved session smoke test (read-only) =================
@@ -285,20 +285,19 @@ internal static class Feat02298ReportPolishTests
                     var html=CombatReportHtml.Render(hist);
                     var htmlDoc=XDocument.Parse(html);
 
-                    var f6=CombatForensics.Build(shots.Single(s=>s.Number==6));
-                    var l6=f6.Layers.Last(l=>l.GapMm==null);
-                    var s6=CombatForensics.StopSublayer(l6);
-
-                    var f5=CombatForensics.Build(shots.Single(s=>s.Number==5));
-                    var l5=f5.Layers.Last(l=>l.GapMm==null);
-                    var s5=CombatForensics.StopSublayer(l5);
-
-                    bool noConfirmedMatSvg=!htmlDoc.Descendants("svg").Any(svg=>svg.ToString().Contains("Confirmed mat",StringComparison.Ordinal));
+                    bool noConfirmedMatSvg=!htmlDoc.Descendants().Where(e=>e.Name.LocalName=="svg").Any(svg=>svg.ToString().Contains("Confirmed mat",StringComparison.Ordinal));
                     bool noBlankMm=!html.Contains(";  mm;",StringComparison.Ordinal);
-                    Check(shots.Length==6&&noConfirmedMatSvg&&noBlankMm&&html.Contains("<nav class='toc'>",StringComparison.Ordinal),
+                    Check(noConfirmedMatSvg&&noBlankMm&&(shots.Length<3||html.Contains("<nav class='toc'>",StringComparison.Ordinal)),
                         $"7 Live last-session.json rendered cleanly to valid XML HTML ({shots.Length} shots, 0 'Confirmed mat…' SVGs, 0 ';  mm;')");
-                    Check(l6.PlateStop!=null&&s6!=null&&l5.PlateStop!=null&&s5!=null,
-                        $"7 Live Shot #6 stopped at layer {l6.PlateStop?.Group}/{l6.PlateStop?.Groups} ({s6?.Label}, {F((l6.PlateStop?.Fraction??0)*100)}%); Shot #5 stopped at layer {l5.PlateStop?.Group}/{l5.PlateStop?.Groups} ({s5?.Label}, {F((l5.PlateStop?.Fraction??0)*100)}%)");
+                    // The player's latest export changes between runs. Section 1 above
+                    // always tests the original #5 and #6 composite stops.
+                    foreach(var shot in shots)
+                    {
+                        var model=CombatForensics.Build(shot);
+                        foreach(var layer in model.Layers.Where(l=>l.PlateStop!=null&&l.Sublayers is {Count:>0}))
+                            Check(CombatForensics.StopSublayer(layer)!=null,$"7 Live #{shot.Number} locates the stopping sublayer");
+                        Check(XDocument.Parse(CombatForensicDrawing.Svg(model,false)).Root?.Name.LocalName=="svg",$"7 Live #{shot.Number} renders a valid section");
+                    }
                 }
                 else
                 {

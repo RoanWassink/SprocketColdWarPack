@@ -48,8 +48,14 @@ internal static class BuilderPatches
 
     // ICF: DamageModelStructureBuilder::AddMesh/6
     [HarmonyPrefix,HarmonyPatch(typeof(VehicleDamageModelGeneration.DamageModelStructureBuilder),nameof(VehicleDamageModelGeneration.DamageModelStructureBuilder.AddMesh),new[]{typeof(VUID),typeof(Matrix4x4),typeof(int),typeof(Il2CppStructArray<Vector3>),typeof(Il2CppStructArray<int>),typeof(DamageModelParameters)},new[]{ArgumentType.Normal,ArgumentType.Ref,ArgumentType.Normal,ArgumentType.Normal,ArgumentType.Normal,ArgumentType.Ref})]
-    private static bool AddMesh6(VUID __0,ref Matrix4x4 __1,int __2,Il2CppStructArray<Vector3> __3,ref Il2CppStructArray<int> __4)
+    private static bool AddMesh6(VehicleDamageModelGeneration.DamageModelStructureBuilder __instance,VUID __0,ref Matrix4x4 __1,int __2,Il2CppStructArray<Vector3> __3,ref Il2CppStructArray<int> __4)
     {
+        // AddMesh/6 reads vertices.Length and calls structure unconditionally.
+        if(__3==null||__4==null||__instance.structure==null)
+        {
+            Log($"[ARMOUR] Skipped incomplete AddMesh/6 vuid={__0.Value} vertices={__3?.Length} triangles={__4?.Length} constructor={__instance.structure!=null}");
+            return false;
+        }
         if(Ctx is {} c)SolidBlockVuids[(c.Root,c.Vuid)]=1;
         Il2CppStructArray<uint>? mk=null;Il2CppStructArray<byte>? mt=null;
         return Process("AddMesh/6",__0,__1,__2,__3,ref __4,ref mk,ref mt,-1);

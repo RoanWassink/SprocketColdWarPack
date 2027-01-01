@@ -103,6 +103,20 @@ internal static class Feat02278HeshTests
     internal static void Run(Action<bool,string> sink)
     {
         int checks=0,failures=0;void Check(bool ok,string message){checks++;if(!ok)failures++;sink(ok,"FEAT78: "+message);}
+        {
+            var parts=new List<Frag>{
+                new(){Flags=HeshRules.Original|HeshRules.Deflected,Speed=49},
+                new(){Flags=HeshRules.Original,Speed=42},
+                new(){Parent=0,Flags=HeshRules.Original,Speed=35},
+                new(){Parent=2,Flags=HeshRules.Original,Speed=34},
+                new(){Parent=1,Flags=HeshRules.Original,Speed=33},
+                new(){Parent=0,Flags=0,Speed=32}};
+            var stop=HeshRules.ArrestDeflection(new Frags(parts),0,2,spentDart:true);
+            Check(stop.Converted&&parts[0].Flags==(HeshRules.Original|HeshRules.Embedded)&&
+                parts.Skip(2).Take(3).All(p=>p.Speed==0&&(p.Flags&HeshRules.Killed)!=0)&&
+                parts[1].Speed==42&&parts[5].Speed==32&&parts[5].Flags==0,
+                "Only new spent core pieces stop, including nested and offset native reflections");
+        }
         string root=Fix02228Tests.SourceRoot(),output=Fix02228Tests.OutputRoot(),parent=Fix02228Tests.SessionRoot();Directory.CreateDirectory(output);
         var profile=ShellProfiles.Parse(ReleaseProfiles.Defaults()).First(p=>p.Id=="hesh");
         var spallDefaults=new SpallSettings();var e=spallDefaults.HeshObliquityExponent;
@@ -282,9 +296,12 @@ internal static class Feat02278HeshTests
             string Read(string f)=>File.ReadAllText(Path.Combine(root,f)).Replace("\r\n","\n");
             var responses=Read("RuntimeArmourResponses.cs");var spall=Read("RuntimeSpall.cs");var feed=Read("RuntimeDamageFeed.cs");
             Check(responses.Contains("            // 0.22.78 HESH begin\n            if(current is {Hesh:true})HeshSurface(current);\n            // 0.22.78 HESH end\n",StringComparison.Ordinal),"finalizer: one property test (current is {Hesh:true}) before any new work; nothing else for other fragments");
-            Check(responses.Contains("if(scope is {Hesh:true}&&__result.Valid&&__result.MaterialIndex>=0&&RuntimeSpall.Hesh.SurfaceDetonation)HeshAngle(scope,__result,__0,__1);",StringComparison.Ordinal),"block postfix: the angle is read for HESH originals only");
+            Check(responses.Contains("if(scope is {Hesh:true}&&__result.Valid&&__result.MaterialIndex>=0)HeshAngle(scope,__result,__0,__1);",StringComparison.Ordinal)
+                &&responses.Contains("scope.HeshThickness=(hits[exit].distance-first.distance)",StringComparison.Ordinal),"block postfix: measure HESH plate even with the native ricochet rule");
             Check(responses.Contains("        if(context.Behavior==\"hesh\")HeshBegin(active,context);\n",StringComparison.Ordinal)&&responses.Contains("if(!ReleaseDiagnostics.Enabled||!context.LiveImpact||context.HeshLogged)return;",StringComparison.Ordinal),"prefix: HESH originals only; the diagnostic line once per impact, live, with diagnostics on");
-            Check(spall.Contains("if(context.Behavior==\"hesh\"&&HeshRules.ScabApplies(Hesh,(ushort)parent.flags)){var scab=HeshRules.Scab(calibre,tuning,Hesh);o.volume=(float)scab.VolumeM3;count=scab.Count;}",StringComparison.Ordinal)&&
+            Check(spall.Contains("if(context.Behavior==\"hesh\"&&HeshRules.ScabApplies(Hesh,(ushort)parent.flags))",StringComparison.Ordinal)&&
+                spall.Contains("HeshRules.Scab(calibre,tuning,Hesh,RuntimeArmourResponses.ScabThickness(simulation,o.parentIndex))",StringComparison.Ordinal)&&
+                spall.Contains("o.volume=(float)scab.VolumeM3;count=scab.Count;",StringComparison.Ordinal)&&
                 spall.Contains("if(count>0&&__state.Aphe&&__state.ParentIndex>=0&&Impact?.Behavior==\"hesh\")HeshScabDone(simulation,__state.ParentIndex,count);",StringComparison.Ordinal),"burst: HESH only, scab only for a perforation continuation unless legacyScab");
             Check(feed.Contains("if(outcome==PlateOutcome.Stopped&&HeshSurfaceStop(scope.Sim))RecordArmourInteraction(scope.Sim,scope.Index,\"materialNote\",HeshRules.SurfaceText);",StringComparison.Ordinal)&&
                 feed.Contains("RuntimeSpall.Hesh.SurfaceDetonation&&RuntimeSpall.Impact is {} impact&&impact.Behavior==\"hesh\"&&!impact.PayloadBursts.Contains(sim.Pointer)",StringComparison.Ordinal),"report: the line only for a HESH stop without a scab, with the surface rule on");

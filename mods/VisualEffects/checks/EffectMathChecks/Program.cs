@@ -133,6 +133,66 @@ Check(tc.SmokeAmount==1&&tc.SmokeSize==2&&tc.SmokeLifetime==.5f&&tc.SmokeBrightn
 var td=PuffTuning.Default;Check(td.SmokeAmount==1&&td.SmokeSize==1&&td.SmokeLifetime==1&&td.SmokeBrightness==1&&td.DustAmount==1,"Tuning default 1");
 var prng=new Random(5);var buf=new Puff[64];
 var fwd=System.Numerics.Vector3.UnitZ;var upv=System.Numerics.Vector3.UnitY;
+{
+    var launcherRandom=new Random(7);
+    var rear=-1.3f*fwd;
+    PuffMath.SpawnLauncher(launcherRandom,rear,default,-fwd,upv,1f,0f,td,buf,out var count);
+    Check(count>=2 && buf[0].Origin==rear && buf[1].Origin==default,"Launcher rear and exit smoke survive at low detail");
+    Check(PuffMath.Travel(buf[0],.4f)>6 && PuffMath.Travel(buf[2],.4f)<1,"Rear exhaust has a fast head and near-tube wake");
+    Check(PuffMath.Alpha(buf[1],.1f)>.15f && PuffMath.Alpha(buf[0],1f)>.2f,"Exit and rear exhaust are both visible");
+    for(int i=0;i<count;i++)
+    {
+        var puff=buf[i];
+        Check(puff.Origin==rear ? puff.Dir.Z<0 : puff.Dir.Z>0,"Launcher smoke travels away from each opening");
+        Check(puff.Life>0 && puff.RiseIn>0 && puff.HeatPeak<.01f,"Cold ejection has no cannon flash");
+        InRange(puff.Born,0,.032f,"Launcher smoke timing");
+    }
+    PuffMath.SpawnLauncher(launcherRandom,rear,default,-fwd,upv,1f,0f,new PuffTuning(0,1,1,1,1),buf,out count);
+    Check(count==0,"Launcher respects smoke amount");
+}
+{
+    var wind=new System.Numerics.Vector3(5,0,-2);
+    Check(PuffMath.ScreenSlots==48 && PuffMath.ScreenLayers==32 && EffectMath.PuffCapacity(1536)==600,"dedicated grenade budget leaves weapon cap alone");
+    var outlet=new System.Numerics.Vector3(10,4,-12);
+    var center=outlet+2.2f*System.Numerics.Vector3.UnitY;
+    foreach(float age in new[]{.068f,.1f,.5f,1f,2f,5f,16f})
+    {
+        int dense=0;
+        var vent=PuffMath.ScreenState(center,age,0,0,wind,out _);
+        Check(vent.Alpha>.25f && vent.Quad<.12f && (vent.Center-outlet).Length()<.012f,"jet stays on outlet in strong wind");
+        for(int j=0;j<PuffMath.ScreenLayers;j++)
+        {
+            var puff=PuffMath.ScreenState(center,age,0,j,wind,out int slice);
+            float width=puff.Quad*FlipbookTables.Diameter[slice][(int)puff.Frame];
+            if(age<.54f && puff.Alpha>0)Check(puff.Center.Y>=outlet.Y && puff.Center.Y-outlet.Y<age*7,"plume rises before the screen opens");
+            if(puff.Alpha>.8f && width>4) dense++;
+        }
+        if(age<.54f)Check(dense==0,"no full-size billboards at ignition");
+        if(age>=2)Check(dense>=9,"overlapping dense core");
+    }
+    var early=PuffMath.ScreenState(center,.25f,0,7,wind,out _);
+    var rising=PuffMath.ScreenState(center,.4f,0,7,wind,out _);
+    Check(early.Alpha>.8f && rising.Center.Y-early.Center.Y>.035f && rising.Quad>early.Quad,"individual puffs climb and widen");
+    Check(PuffMath.ScreenState(center,0,0,1,wind,out _).Alpha==0 && PuffMath.ScreenState(center,14/5.2f,0,1,wind,out _).Alpha<.0001f,"no puff pop when recirculating");
+    for(int i=0;i<48;i++)
+    for(int j=0;j<PuffMath.ScreenLayers;j++)
+    {
+        var mid=PuffMath.ScreenState(default,6,i,j,wind,out var slice);
+        var frozen=PuffMath.ScreenState(default,6,i,j,wind,out var sameSlice);
+        Check(slice==sameSlice && mid.Center==frozen.Center && mid.Rotation==frozen.Rotation && mid.Frame==frozen.Frame,"paused screen keeps its shape");
+        Check(slice>=0 && slice<FlipbookTables.SmokeSlices && mid.Heat==0 && mid.Alpha is >=0 and <1,"lit smoke layers stay translucent and cold");
+        var late=PuffMath.ScreenState(default,14,i,j,wind,out _);
+        Check(mid.Center!=late.Center && mid.Frame!=late.Frame,"deployed screen keeps moving");
+        foreach(float age in new[]{0f,.3f,1f,5f,20f,23f,25f})
+        {
+            var sample=PuffMath.ScreenState(default,age,i,j,wind,out _);
+            Check(float.IsFinite(sample.Center.LengthSquared()) && sample.Quad>0,"finite screen mesh");
+            InRange(sample.Frame,0,FlipbookTables.Frames-1,"screen atlas range");
+            if(age==0 || age==25)Check(sample.Alpha==0,"no pop on deployment or expiry");
+        }
+    }
+    Console.WriteLine("PASS 48 smoke screens, 32 layers each, attached jet, rising flow, dense core, frozen photo pose, wind, fade and launcher wake");
+}
 for(var trial=0;trial<200;trial++)
 {
     PuffMath.SpawnSmoke(prng,System.Numerics.Vector3.Zero,fwd,upv,1f,0f,buf,out var n);
@@ -215,7 +275,26 @@ for(var step=0;step<200;step++)SparkMath.Step(ref bounceSpark,.02f);
 Check(bounceSpark.Life==0f,"Spark retires at end of life");
 
 var wBuf=new BlastWave[8];
+for(int i=1;i<=600;i++)
+    Check(EffectMath.MuzzleSample(i*.001f)>EffectMath.MuzzleSample((i-1)*.001f),"Monotonic jet animation");
+Check(EffectMath.MuzzleSample(0)>.05f&&EffectMath.MuzzleSample(.35f)==.35f,"Formed jet blends to smoke in real time");
+Check(EffectMath.Live(0,.6f)&&EffectMath.Live(.599f,.6f)&&!EffectMath.Live(.6f,.6f)
+    &&!EffectMath.Live(-.01f,.6f)&&!EffectMath.Live(float.NaN,.6f),"A new shot survives the zero-age driver tick and expires on time");
+Check(ImpactMath.KineticScale(24,1.2f,1600)>ImpactMath.ImpactScale(24,1.2f)
+    &&ImpactMath.KineticScale(24,1.2f,800)==ImpactMath.ImpactScale(24,1.2f)
+    &&ImpactMath.KineticScale(120,1.2f,1600)==ImpactMath.ImpactScale(120,1.2f)
+    &&ImpactMath.KineticScale(24,1.2f,float.NaN)==ImpactMath.ImpactScale(24,1.2f),"Speed cue limited to high velocity sub-calibre hits");
+for(int seed=0;seed<32;seed++)
+{
+    PuffMath.SpawnSmoke(new Random(seed),origin,fwd,upN,1,0,buf,out int nSmoke);
+    Check(nSmoke==16&&PuffMath.Travel(buf[0],.5f)>7&&PuffMath.Travel(buf[1],.5f)<1.7f&&
+        PuffMath.Travel(buf[2],.5f) is >2 and <6,"Near gas, shoulder and jet stay distinct at reduced detail");
+    PuffMath.SpawnArmourImpactPuffs(new Random(seed),origin,upN,.8f,0,false,buf,out int nMetal);
+    Check(nMetal>=2&&PuffMath.Travel(buf[0],.5f)<1&&PuffMath.Travel(buf[1],.5f)>1.5f,"Distant hits retain one surface puff and one ejecta puff");
+}
 BlastWaveMath.SpawnMuzzleWaves(origin,fwd,1f,10f,1.3f,true,wBuf,out var wn);Check(wn==2,"Muzzle waves (flash + ring)");
+Check(BlastWaveMath.Evaluate(wBuf[1],10.02f,out _,out var pressure)&&pressure is >0 and <.15f
+    &&!BlastWaveMath.Evaluate(wBuf[1],10.12f,out _,out _),"Faint pressure front fades with the muzzle flash");
 BlastWaveMath.SpawnArmourImpactFlash(origin,upN,1f,10f,true,wBuf,out wn);Check(wn==1,"Armour impact flash");
 BlastWaveMath.SpawnExplosionWaves(origin,upN,1.2f,10f,true,wBuf,out wn);Check(wn==2,"Explosion waves (flash + ring)");
 BlastWaveMath.SpawnCookoffWaves(origin,1.5f,10f,true,wBuf,out wn);Check(wn==3,"Cookoff waves (flash + double ring)");
@@ -255,6 +334,9 @@ Check(System.Numerics.Vector3.Dot(ImpactMath.ResolveOutwardAxis(-slpOut*11.04f,i
 Check(System.Numerics.Vector3.Dot(ImpactMath.ResolveOutwardAxis(slpOut*0.04f,inVel),slpOut)>0.99f,"ResolveOutwardAxis preserves & normalizes short outward normal");
 Check(System.Numerics.Vector3.Dot(ImpactMath.ResolveOutwardAxis(System.Numerics.Vector3.Zero,inVel),System.Numerics.Vector3.Normalize(-inVel))>0.99f,"ResolveOutwardAxis falls back to -vel when normal zero");
 Check(ImpactMath.ResolveOutwardAxis(System.Numerics.Vector3.Zero,System.Numerics.Vector3.Zero)==upN,"ResolveOutwardAxis falls back to UnitY when both zero");
+var turretAxis=ImpactMath.HeatOutwardAxis(new(-.17f,1.18f,-.38f),new(245,0,530));
+Check(turretAxis.Z<-.7f&&turretAxis.Y>0&&Math.Abs(turretAxis.Length()-1)<.001f,"HEAT backsplash clears a sloped turret on the incoming side");
+Check(ImpactMath.HeatOutwardAxis(upN,default)==upN,"HEAT preserves the face when impact velocity is unavailable");
 
 Check(ImpactMath.ResolveExplosionKind("era")==ImpactKind.Era&&ImpactMath.ResolveExplosionKind("heat")==ImpactKind.Heat&&ImpactMath.ResolveExplosionKind("hesh")==ImpactKind.Hesh&&ImpactMath.ResolveExplosionKind("aphe")==ImpactKind.Aphe&&ImpactMath.ResolveExplosionKind("")==ImpactKind.Explosion&&ImpactMath.ResolveExplosionKind(null)==ImpactKind.Explosion,"ResolveExplosionKind mapping");
 var sEra=ImpactMath.EraScale(1.2f);var sHeat=ImpactMath.HeatScale(125f,1.2f);var sHesh=ImpactMath.HeshScale(120f,1.2f);var sHe=ImpactMath.ImpactScale(120f,1.2f);
@@ -282,9 +364,22 @@ SparkMath.SpawnHeshSparks(sRng,origin,slpOut,sHesh,0f,SparkTuning.Default,sparkB
 InRange(sn,40,130,"HESH spark count");
 SparkMath.SpawnApheSparks(sRng,origin,slpOut,ImpactMath.ApheScale(100f,1.2f),0f,SparkTuning.Default,sparkBuf,out sn);
 InRange(sn,15,65,"APHE spark count");
+Check(MathF.Abs(AvgDot(sparkBuf,sn,slpOut))<.32f,"APHE casing sparks spread both ways");
+for(int total=1;total<=32;total++)
+for(int kept=1;kept<=total;kept++)
+{
+    int last=-1;
+    for(int i=0;i<kept;i++)
+    {
+        int sample=PuffMath.SampleIndex(i,kept,total);
+        Check(sample>last&&sample<total,"unique puff selection at range");
+        last=sample;
+    }
+}
 
 BlastWaveMath.SpawnEraWaves(origin,slpOut,sEra,10f,true,wBuf,out wn);Check(wn==2,"ERA flash + armor ring");
 BlastWaveMath.SpawnHeatWaves(origin,slpOut,sHeat,10f,true,wBuf,out wn);Check(wn==2,"HEAT flash + armor ring");
+Check(wBuf[0].Life>.1f&&wBuf[0].Tau>.04f&&wBuf[0].Life<ImpactMath.HeatFlashDuration,"HEAT flash covers several frames before the light fades");
 BlastWaveMath.SpawnHeshWaves(origin,slpOut,sHesh,10f,true,wBuf,out wn);Check(wn==2,"HESH flash + armor ring");
 BlastWaveMath.SpawnApheWaves(origin,slpOut,0.5f,10f,wBuf,out wn);Check(wn==1,"APHE compact flash");
 
@@ -293,10 +388,21 @@ InRange(epn,8,12,"ERA puff count");Check(AvgPuffDot(expPuffs,epn,slpOut)>0.60f,"
 var eraLate=PuffMath.State(expPuffs[0],.30f,System.Numerics.Vector3.Zero,upN);Check(eraLate.HasValue&&eraLate.Value.Heat==0f,"ERA heat collapses cleanly by 0.30s");
 PuffMath.SpawnHeatPuffs(sRng,origin,slpOut,sHeat,0f,1.3f,expPuffs,out epn);
 InRange(epn,10,16,"HEAT puff count");Check(AvgPuffDot(expPuffs,epn,slpOut)>0.45f,"HEAT puffs jet outward + splash collar");
+int attached=0;
+for(int i=0;i<epn;i++)
+{
+    Check(System.Numerics.Vector3.Dot(expPuffs[i].Dir,slpOut)>.65f,"HEAT stays on the strike side");
+    if(expPuffs[i].V0/expPuffs[i].Drag<1f)attached++;
+}
+Check(attached>=3,"HEAT has a slow plume at the hit point");
 var heatLate=PuffMath.State(expPuffs[0],.30f,System.Numerics.Vector3.Zero,upN);Check(heatLate.HasValue&&heatLate.Value.Heat==0f,"HEAT heat collapses cleanly by 0.30s");
 PuffMath.SpawnHeshPuffs(sRng,origin,slpOut,sHesh,0f,1.3f,expPuffs,out epn);
 InRange(epn,14,22,"HESH puff count");
+Check(AvgPuffDot(expPuffs,epn,slpOut)<.5f,"HESH sheet stays close to the plate");
 var heshLate=PuffMath.State(expPuffs[0],.30f,System.Numerics.Vector3.Zero,upN);Check(heshLate.HasValue&&heshLate.Value.Heat==0f,"HESH heat collapses cleanly by 0.30s");
+PuffMath.SpawnAphePuffs(sRng,origin,.55f,0f,1f,expPuffs,out epn);
+Check(epn==8&&MathF.Abs(AvgPuffDot(expPuffs,epn,slpOut))<.25f,"APHE smoke spreads around detonation");
+for(int i=0;i<epn;i++)Check(expPuffs[i].Life<=1.05f&&expPuffs[i].S1<1.65f,"APHE short compact smoke");
 Console.WriteLine("PASS 0.5.2 directional ERA/HEAT/HESH/APHE math, outward axis resolver & scaling");
 
 // 0.5.3 checks: spark streak cap <= 0.92 m and ClusterLimiter stacking suppression/upgrade.

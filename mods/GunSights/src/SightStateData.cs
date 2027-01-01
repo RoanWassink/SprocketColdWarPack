@@ -3,10 +3,16 @@ using System.Text.Json;
 namespace SprocketGunSights;
 
 /// <summary>One explicit per-sight choice. null = not chosen (vehicle-date variant / [View] default).</summary>
-internal sealed record SightStateEntry(int Sight, string? Variant, bool? FollowGun);
+internal sealed record SightStateEntry(int Sight, string? Variant, bool? FollowGun)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public int StartLevel { get; init; }
+}
 internal sealed record SightStateDocument(int Version, SightStateEntry[] Sights);
 /// <summary>A row ready to apply after the batch: Variant is null when the saved id is unknown (RejectedVariant).</summary>
-internal sealed record SightRestore(int Sight, string? Variant, bool? FollowGun, string? RejectedVariant);
+internal sealed record SightRestore(int Sight, string? Variant, bool? FollowGun, string? RejectedVariant)
+{
+    internal int StartLevel { get; init; }
+}
 
 /// <summary>
 /// Gun Sights envelope in the native blueprint object state (key sprocketGunSightsV1), written by the
@@ -17,10 +23,34 @@ internal sealed record SightRestore(int Sight, string? Variant, bool? FollowGun,
 internal static class SightStateData
 {
     internal const string Key = "sprocketGunSightsV1";
+    internal const string ZoomKey = "sprocketGunSightZoomV1";
     internal const int MaxRows = 64, MaxIdLength = 64, MaxBytes = 16384;
 
-    /// <summary>The only object-state key this mod owns. Every other key (vanilla, Thermal, other mods) is kept.</summary>
-    internal static bool Owned(string name) => name == Key;
+    internal static bool Owned(string name) => name == Key || name == ZoomKey;
+
+    // Older versions reject extra fields in the sight row. Keep the optional
+    // starting zoom separate, tied to both the sight and its selected optics.
+    private sealed record Zoom(int Sight, string Variant, int Level);
+    internal static string? EncodeZoom(IEnumerable<SightStateEntry> rows)
+    {
+        var zoom = rows.Where(r => r.Variant != null && r.StartLevel > 0)
+            .Select(r => new Zoom(r.Sight, r.Variant!, r.StartLevel)).ToArray();
+        return zoom.Length == 0 ? null : JsonSerializer.Serialize(zoom);
+    }
+
+    internal static SightStateEntry[] ApplyZoom(SightStateEntry[] rows, string? json)
+    {
+        if (string.IsNullOrEmpty(json) || json.Length > MaxBytes) return rows;
+        try
+        {
+            var zoom = JsonSerializer.Deserialize<Zoom[]>(json);
+            if (zoom == null || zoom.Length > MaxRows || zoom.Any(z => z == null || z.Level <= 0 || !ValidId(z.Variant))
+                || zoom.Select(z => z.Sight).Distinct().Count() != zoom.Length) return rows;
+            return rows.Select(r => zoom.FirstOrDefault(z => z.Sight == r.Sight && z.Variant == r.Variant) is { } saved
+                ? r with { StartLevel = saved.Level } : r).ToArray();
+        }
+        catch (JsonException) { return rows; }
+    }
 
     internal static string Encode(IEnumerable<SightStateEntry> rows)
     {
@@ -94,7 +124,7 @@ internal static class SightStateData
     internal static SightRestore[] Plan(IEnumerable<SightStateEntry> rows, IReadOnlyDictionary<int, int> map, Func<string, bool> knownVariant) =>
         Remap(rows, map).Select(r => r.Variant != null && !knownVariant(r.Variant)
             ? new SightRestore(r.Sight, null, r.FollowGun, r.Variant)
-            : new SightRestore(r.Sight, r.Variant, r.FollowGun, null)).ToArray();
+            : new SightRestore(r.Sight, r.Variant, r.FollowGun, null) { StartLevel = r.StartLevel }).ToArray();
 
     /// <summary>
     /// Fresh state for the object: every entry except our own key, in original order, then our envelope when there is one.
@@ -106,6 +136,7 @@ internal static class SightStateData
         var next = state.Where(e => !Owned(e.Key)).ToList();
         var all = rows.ToArray();
         if (all.Length > 0) next.Add(new(Key, wrap(Encode(all))));
+        if (EncodeZoom(all) is { } zoom) next.Add(new(ZoomKey, wrap(zoom)));
         return next;
     }
 }

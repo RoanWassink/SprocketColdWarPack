@@ -10,12 +10,73 @@ public sealed partial class Runtime
     private const int MaxGlowRings=64;
     private const int MaxBoreMeshes=96;
 
+    // The effect objects are children of the plate transform. Replay the same local dent
+    // history on creation, then update vertices only when another dent reaches the detail.
+    private sealed class PlateDetail
+    {
+        internal readonly DentTarget Target;
+        internal readonly V3 Center;
+        internal readonly PlateSide Side;
+        internal readonly DentField Field;
+        internal PlateDetail(DentTarget target,V3 center,PlateSide side,GlowRingMeshData data)
+        {
+            Target=target;Center=center;Side=side;
+            Field=DentField.ForDetail(data.Verts,side,target.Mesh!.MaxDepthM,target.Events);
+        }
+
+        internal void Dent(Mesh mesh,DentEvent ev)
+        {
+            if(mesh==null||mesh.WasCollected||Field.ApplyRich(ev)==0)return;
+            var vertices=new Il2CppStructArray<Vector3>(Field.Basis.Length);
+            for(int i=0;i<Field.Basis.Length;i++)
+            {
+                var v=Field.Position(i);
+                vertices[i]=new Vector3(v.X,v.Y,v.Z);
+            }
+            mesh.vertices=vertices;
+            mesh.RecalculateBounds();
+        }
+    }
+
+    private void DentDetails(DentTarget target,DentEvent ev)
+    {
+        foreach(var ring in glowRings)
+        {
+            if(ring.Glow.Target!=target)continue;
+            ring.Glow.Dent(ring.GlowMesh,ev);
+            ring.Scorch.Dent(ring.ScorchMesh,ev);
+        }
+        foreach(var bore in boreMeshes)
+            if(bore.Detail.Target==target)bore.Detail.Dent(bore.BoreMesh,ev);
+    }
+
+    private void RemoveDetailsInTear(DentTarget target,PlateSide side,V3 center,double radius)
+    {
+        bool Inside(PlateDetail d)=>d.Target==target&&(side==PlateSide.Whole||d.Side==side||d.Side==PlateSide.Whole)
+            &&VM.Len(VM.Sub(d.Center,center))<radius;
+        for(int i=glowRings.Count-1;i>=0;i--)
+        {
+            if(!Inside(glowRings[i].Glow))continue;
+            DestroyGlowItem(glowRings[i]);
+            glowRings.RemoveAt(i);
+        }
+        for(int i=boreMeshes.Count-1;i>=0;i--)
+        {
+            var bore=boreMeshes[i];
+            if(!Inside(bore.Detail))continue;
+            if(bore.Holder!=null)Object.Destroy(bore.Holder);
+            if(bore.BoreMesh!=null)Object.Destroy(bore.BoreMesh);
+            boreMeshes.RemoveAt(i);
+        }
+    }
+
     private sealed class GlowRingItem
     {
         internal long Root;
         internal GameObject Holder=null!;
         internal Mesh GlowMesh=null!;
         internal Mesh ScorchMesh=null!;
+        internal PlateDetail Glow=null!,Scorch=null!;
         internal MeshRenderer GlowRend=null!;
         internal Material? GlowMat;
         internal double BornSimTime;
@@ -29,6 +90,7 @@ public sealed partial class Runtime
         internal long Root;
         internal GameObject Holder=null!;
         internal Mesh BoreMesh=null!;
+        internal PlateDetail Detail=null!;
     }
 
     private readonly List<GlowRingItem> glowRings=new();
@@ -232,7 +294,7 @@ public sealed partial class Runtime
         }
     }
 
-    private bool SpawnDarkBoreTunnel(long root,Transform parentTf,ChannelTunnelSpec spec)
+    private bool SpawnDarkBoreTunnel(long root,DentTarget target,PlateSide side,Transform parentTf,ChannelTunnelSpec spec)
     {
         if(!Plugin.Instance.RimCapsEnabled.Value)return false;
         if(parentTf==null||parentTf.WasCollected)return false;
@@ -242,7 +304,8 @@ public sealed partial class Runtime
         if(data==null)return false;
 
         int id=++glowSeq;
-        var boreMesh=BuildUnityRingMesh(data,"PD_bore_mesh_"+id);
+        var detail=new PlateDetail(target,spec.OuterCenter,side,data);
+        var boreMesh=BuildUnityRingMesh(data,"PD_bore_mesh_"+id,detail.Field);
         var holder=new GameObject("PD_bore_"+id);
         holder.layer=parentTf.gameObject.layer;
         var ht=holder.transform;
@@ -264,11 +327,11 @@ public sealed partial class Runtime
             try{if(oldest.BoreMesh!=null)Object.Destroy(oldest.BoreMesh);}catch{}
         }
 
-        boreMeshes.Add(new BoreMeshItem{Root=root,Holder=holder,BoreMesh=boreMesh});
+        boreMeshes.Add(new BoreMeshItem{Root=root,Holder=holder,BoreMesh=boreMesh,Detail=detail});
         return true;
     }
 
-    private static Mesh BuildUnityRingMesh(GlowRingMeshData data,string name)
+    private static Mesh BuildUnityRingMesh(GlowRingMeshData data,string name,DentField field)
     {
         var m=new Mesh{name=name,hideFlags=HideFlags.HideAndDontSave};
         int vc=data.Verts.Length;
@@ -277,7 +340,7 @@ public sealed partial class Runtime
         var uuv=new Il2CppStructArray<Vector2>(vc);
         for(int i=0;i<vc;i++)
         {
-            var p=data.Verts[i];vv[i]=new Vector3(p.X,p.Y,p.Z);
+            var p=field.Position(i);vv[i]=new Vector3(p.X,p.Y,p.Z);
             var n=data.Normals[i];nn[i]=new Vector3(n.X,n.Y,n.Z);
             var uv=data.UV[i];uuv[i]=new Vector2(uv.X,uv.Y);
         }
@@ -291,6 +354,8 @@ public sealed partial class Runtime
 
     private void SpawnPenetrationGlowRing(
         long root,
+        DentTarget target,
+        PlateSide side,
         Transform parentTf,
         float scale,
         V3 faceCenter,
@@ -300,7 +365,7 @@ public sealed partial class Runtime
         double raggedAmp,
         SplashCrownSpec crown,
         PenetrationHoleKind kind,
-        double energyMJ)
+        double energyMJ,bool closed=false)
     {
         var p=Plugin.Instance;
         if(!p.PenetrationGlowEnabled.Value)return;
@@ -309,15 +374,18 @@ public sealed partial class Runtime
         double dDotOut=Math.Abs(VM.Dot(VM.Norm(shotDir,new V3(0,0,1)),VM.Norm(outwardNormal,new V3(0,1,0))));
         if(dDotOut<0.18||(rHoleLocal*Math.Max(0.05,scale))/dDotOut>0.45)return;
 
-        double biasLocal=0.0028/Math.Max(0.05,scale);
+        double biasLocal=(closed?.009:.0028)/Math.Max(0.05,scale);
         var glowData=GlowRingMeshBuilder.BuildGlowRing(faceCenter,shotDir,outwardNormal,rHoleLocal,raggedAmp,crown,PenetrationGlowMath.GlowOuterMult(kind),biasLocal);
-        var scorchData=GlowRingMeshBuilder.BuildScorchRing(faceCenter,shotDir,outwardNormal,rHoleLocal,raggedAmp,crown,PenetrationGlowMath.ScorchOuterMult(kind),biasLocal);
+        var scorchData=closed?GlowRingMeshBuilder.BuildContactScorch(faceCenter,shotDir,outwardNormal,rHoleLocal,biasLocal)
+            :GlowRingMeshBuilder.BuildScorchRing(faceCenter,shotDir,outwardNormal,rHoleLocal,raggedAmp,crown,PenetrationGlowMath.ScorchOuterMult(kind),biasLocal);
 
         int id=++glowSeq;
-        var glowMesh=BuildUnityRingMesh(glowData,"PD_glow_mesh_"+id);
-        var scorchMesh=BuildUnityRingMesh(scorchData,"PD_scorch_mesh_"+id);
+        var glow=new PlateDetail(target,faceCenter,side,glowData);
+        var scorch=new PlateDetail(target,faceCenter,side,scorchData);
+        var glowMesh=BuildUnityRingMesh(glowData,"PD_glow_mesh_"+id,glow.Field);
+        var scorchMesh=BuildUnityRingMesh(scorchData,"PD_scorch_mesh_"+id,scorch.Field);
 
-        var holder=new GameObject("PD_glow_"+id);
+        var holder=new GameObject((closed?"PD_heat_contact_":"PD_glow_")+id);
         holder.layer=parentTf.gameObject.layer;
         var ht=holder.transform;
         ht.SetParent(parentTf,false);
@@ -361,6 +429,7 @@ public sealed partial class Runtime
             Holder=holder,
             GlowMesh=glowMesh,
             ScorchMesh=scorchMesh,
+            Glow=glow,Scorch=scorch,
             GlowRend=glowRend,
             GlowMat=glowMat,
             BornSimTime=glowSimTime,

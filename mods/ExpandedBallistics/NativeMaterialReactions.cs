@@ -20,6 +20,7 @@ internal static partial class NativeMaterialReactions
         internal readonly HashSet<(IntPtr Sim,short Index,int Entity,string Kind,string Label)> Reported=new();
         internal readonly Dictionary<(IntPtr Sim,short Root),List<IntervalRay>> Rays=new();
         internal bool IntervalOverlapReported;
+        internal bool HasLayerPaths;
         internal readonly HashSet<(IntPtr Sim,short Lineage,int Entity,int Face)> Awarded=new();
     }
     // 0.22.16: an air block can end on the front face of a composite plate that native then never reaches. The plate is remembered per
@@ -27,7 +28,7 @@ internal static partial class NativeMaterialReactions
     private sealed record PendingPlate(IntPtr Sim,short Root,int Entity,int ObjectIndex,double GapMm,string HitId,NumericVector3 EntryWorld);
     // One rhaFactor write, restored when its SimulateFragment call ends (Close).
     private readonly record struct FactorWrite(IntPtr Sim,short Index,Il2CppStructArray<MaterialInfo> Materials,int MaterialIndex,float Original,Il2CppStructArray<MaterialInfo>? Extra,float ExtraOriginal,
-        int Entity,string Label,double PathMm,double Factor,ProtectionThreat Threat,double Angle,double BeforeMm,MaterialFingerprintWrite Fingerprint,CompositeModuleBlock? Module=null,MaterialIntervalPlan? Interval=null,IntervalRay? Ray=null,bool Committed=false);
+        int Entity,string Label,double PathMm,double Factor,ProtectionThreat Threat,double Angle,double BeforeMm,MaterialFingerprintWrite Fingerprint,CompositeModuleBlock? Module=null,MaterialIntervalPlan? Interval=null,IntervalRay? Ray=null,bool Committed=false,bool Cumulative=false,DartWear? PendingWear=null);
     private readonly record struct Member(int ObjectIndex,int Entity,PlateStructure Plate,long Spawn,string Material,
         ProtectionFactorTable Table,StructureIntersection First,StructureIntersection Last,bool Hit);
     [ThreadStatic] private static List<FactorWrite>? writes;
@@ -221,7 +222,7 @@ internal static partial class NativeMaterialReactions
         if(!double.IsFinite(angle))return;
         var fragment=sim.fragments[reached.Index];
         if(fragment.projectileProfileIndex<0||fragment.projectileProfileIndex>=sim.projectileProfiles.Length)return;
-        var factor=interval?.Factor??module?.Factor??member.Table.Factor(threat,angle);
+        var factor=interval?.Factor??module?.Factor??member.Table.ImpactFactor(threat,angle,reached.Rod);
         var label=interval!=null?"Confirmed material intervals":member.Table.Label;
         var exponent=sim.projectileProfiles[fragment.projectileProfileIndex].obliquityExponent;
         var path=Math.Max(0,last.distance-first.distance)*1000;
@@ -240,7 +241,8 @@ internal static partial class NativeMaterialReactions
         var fingerprint=new MaterialFingerprintWrite(materials.Pointer,block.MaterialIndex,new(own.density,own.rhaFactor,own.spallFactor),
             extra?.Pointer??IntPtr.Zero,new(other.density,other.rhaFactor,other.spallFactor));
         // Register the restore before the first mutation: the finalizer also handles a native accessor throwing midway through the writes.
-        (writes??=new()).Add(new(sim.Pointer,reached.Index,materials,block.MaterialIndex,original,extra,extraOriginal,member.Entity,label,path,factor,threat,angle,CurrentBudgetMm(sim,reached.Index,out _),fingerprint,module,interval,ray));
+        bool cumulative=reached.Rod.Valid&&threat==ProtectionThreat.LongRod&&module==null&&path>0;
+        (writes??=new()).Add(new(sim.Pointer,reached.Index,materials,block.MaterialIndex,original,extra,extraOriginal,member.Entity,label,path,factor,threat,angle,CurrentBudgetMm(sim,reached.Index,out _),fingerprint,module,interval,ray,Cumulative:cumulative));
         float readBack;
         try
         {
@@ -283,9 +285,11 @@ internal static partial class NativeMaterialReactions
             var w=list[i];
             var fragment=sim.fragments[index];var profile=sim.projectileProfiles[fragment.projectileProfileIndex];
             // ERA or a retained geometry charge can change the speed after WriteFactor. Native overmatch uses that final speed.
+            var before=CurrentBudgetMm(sim,index,out _);
+            double om=0;
             if(profile.obliquityExponent!=1)
             {
-                var om=ProtectionFactorTable.Overmatch(fragment.mass,fragment.speed,fragment.diameter,w.PathMm*.001,w.Angle);
+                om=ProtectionFactorTable.Overmatch(fragment.mass,fragment.speed,fragment.diameter,w.PathMm*.001,w.Angle);
                 if(w.Module is {} module)
                 {
                     var multiplier=ProtectionFactorTable.NativeRhaFactor(1,w.Angle,profile.obliquityExponent,om,profile.apModifier);
@@ -297,18 +301,34 @@ internal static partial class NativeMaterialReactions
                 {
                     var multiplier=ProtectionFactorTable.NativeRhaFactor(1,w.Angle,profile.obliquityExponent,om,profile.apModifier);
                     var refreshed=multiplier>0?w.Ray!.Ledger.Plan(intervals.StartM,intervals.EndM,
-                        intervals.Claims.Select(c=>c.NativeRha is {} native?c with{Factor=native/multiplier}:c),w.PathMm*.001):null;
+                        intervals.Claims.Select(c=>c.NativeRha is {} native?c with{Factor=native/multiplier}:c),w.PathMm*.001,w.Ray.Wear.HasValue):null;
                     if(refreshed==null){Restore(sim.Pointer,index);return;}
                     w=w with{Factor=refreshed.Factor,Interval=refreshed};
                 }
-                var value=ProtectionFactorTable.NativeSafe((float)ProtectionFactorTable.NativeRhaFactor(w.Factor,w.Angle,profile.obliquityExponent,om,profile.apModifier)); // 0.22.90 replaced: the floor on the refresh (a re-planned interval can be empty: factor 0)
+            }
+            // Convert only the native write. The report and ledger retain physical resistance.
+            double factor=w.Factor;
+            if(w.Cumulative)
+            {
+                double total=factor*w.PathMm,plate=w.Interval?.PlateMm??total;
+                if(plate>0&&before>0&&w.Ray?.Wear is {} wear&&w.Interval is {} paid)
+                {
+                    var next=wear.Travel(before,plate,paid.ObliqueMm,out var extra);
+                    w=w with{PendingWear=next};
+                    plate+=extra;total+=extra;
+                }
+                if(plate>0)factor=CassetteImpactPath.NativeRodCharge(before,total,plate)/w.PathMm;
+            }
+            if(profile.obliquityExponent!=1||factor!=w.Factor)
+            {
+                var value=ProtectionFactorTable.NativeSafe((float)ProtectionFactorTable.NativeRhaFactor(factor,w.Angle,profile.obliquityExponent,om,profile.apModifier));
                 if(!float.IsFinite(value)){Restore(sim.Pointer,index);return;} // 0.22.90: DIVISOR-AUDIT: a non-finite refresh is never written; native keeps its own factor (as the guard of WriteFactor)
                 SetRha(w.Materials,w.MaterialIndex,value,out var read);
                 if(read!=value){Restore(sim.Pointer,index);return;}
                 if(w.Extra!=null){SetRha(w.Extra,w.MaterialIndex,value,out read);if(read!=value){Restore(sim.Pointer,index);return;}}
             }
             if(w.Interval is {} interval&&!w.Committed){w.Ray!.Ledger.Commit(interval);w=w with{Committed=true};}
-            list[i]=w with{BeforeMm=CurrentBudgetMm(sim,index,out _)};return;
+            list[i]=w with{BeforeMm=before};return;
         }
     }
     // The block carries another material while a table plate sits inside it: native charges the member's path at the block's rha.
@@ -321,7 +341,7 @@ internal static partial class NativeMaterialReactions
         var pathMm=member.Hit?Math.Max(0,member.Last.distance-member.First.distance)*1000d:0;
         if(!(pathMm>0)&&NativeHitFace.ReportThickness(sim,member.First,member.Plate) is {} face)pathMm=ProtectionFactorTable.PathMm(face,angle);
         if(!(pathMm>0)){Report(reached,member.Entity,"materialUnavailable",member.Table.Label+": blended member path unavailable; native resistance only.");return;}
-        var factor=member.Table.Factor(threat,angle);
+        var factor=member.Table.ImpactFactor(threat,angle,reached.Rod);
         var blockRha=sim.materials[reached.Block.MaterialIndex].rhaFactor;
         var missing=pathMm*Math.Max(0,factor-Math.Max(0,blockRha));
         if(!ApplyPassive(reached,member.Entity,"Blended plate",missing,out var before,out var after))return;
@@ -340,7 +360,7 @@ internal static partial class NativeMaterialReactions
         var angle=AngleOf(reached,member.First);
         if(!double.IsFinite(angle))return;
         var cosine=Math.Cos(angle*Math.PI/180);
-        var factor=member.Table.Factor(threat,angle);
+        var factor=member.Table.ImpactFactor(threat,angle,reached.Rod);
         var otherIndex=sim.objects[hit.objectIndex].materialIndex;
         var otherRha=otherIndex>=0&&otherIndex<sim.materials.Length?sim.materials[otherIndex].rhaFactor:0;
         var remaining=CassetteImpactPath.OverlapRemainingMm(face,cosine,nativeSpan);
@@ -357,9 +377,29 @@ internal static partial class NativeMaterialReactions
     internal static void Close(PenetrationSimulation sim,short index,int countBefore)
     {
         var write=Restore(sim.Pointer,index);
-        if(write is not {} recorded||RuntimeSpall.Impact is not {} impact||!impact.LiveImpact&&!RuntimeArmourComparisonRunner.IsProbing)return;
+        if(write is not {} recorded||RuntimeSpall.Impact is not {} impact)return;
         try
         {
+            bool backingStop=false;
+            if(impact.Behavior=="apfsds"&&recorded is {Cumulative:true,Committed:true,Ray:{} line,Interval:{PlateMm:>0} paid})
+            {
+                var core=sim.fragments[index];
+                if((core.flags&(FragmentFlag.Penetrated|FragmentFlag.Deflected|FragmentFlag.Embedded))==FragmentFlag.Penetrated)
+                {
+                    if(line.PreviousPlate==null)line.PerforationEntryMm=recorded.BeforeMm;
+                    line.PreviousPlate=recorded.Entity;
+                }
+                else if(line.PreviousPlate is int previous&&previous!=recorded.Entity&&
+                    !paid.Ambiguous&&paid.Pieces.Length==1&&
+                    DartBacking.Exhausted(line.PerforationEntryMm,recorded.BeforeMm,core.diameter*1000d,paid.PlateMm,recorded.Angle))
+                    backingStop=HeshRules.ArrestDeflection(new NativeHeshFragments(sim),index,countBefore,spentDart:true).Converted;
+            }
+            if(recorded.PendingWear is {} worn&&recorded.Ray is {} ray&&(sim.fragments[index].flags&FragmentFlag.Deflected)==0)
+            {
+                ray.Wear=worn;
+                if(impact.LiveImpact)RuntimeDamageFeed.RecordDart(worn,recorded.Entity);
+            }
+            if(!impact.LiveImpact&&!RuntimeArmourComparisonRunner.IsProbing)return;
             double? after=null;var stopped=true;
             for(int i=countBefore;i<sim.FragmentCount;i++)
             {
@@ -371,7 +411,7 @@ internal static partial class NativeMaterialReactions
             if((parent.flags&FragmentFlag.Deflected)!=0)stopped=false;
             if(recorded.Interval is {} interval)
             {
-                RuntimeDamageFeed.RecordPaidIntervals(sim,index,interval,recorded.BeforeMm,stopped?0:after,stopped);
+                RuntimeDamageFeed.RecordPaidIntervals(sim,index,interval,recorded.BeforeMm,stopped?0:after,stopped,backingStop);
                 return;
             }
             if(recorded.Module!=null)return; // Separate module rows are emitted from confirmed intervals.
@@ -508,7 +548,7 @@ internal static partial class NativeMaterialReactions
         {Report(reached,pending.Entity,"materialUnavailable",$"Skipped composite plate #{pending.Entity}: drawn face unreadable; native resistance only.",hitId:pending.HitId);return;}
         var angle=Math.Acos(Math.Clamp(alignment,0,1))*180/Math.PI;
         var threat=ProtectionFactorTable.ThreatOf(Threats(reached.Impact,true));
-        var factor=threat is {} t?table.Factor(t,angle):table.PassiveRha;
+        var factor=threat is {} t?table.ImpactFactor(t,angle,reached.Rod):table.PassiveRha;
         var path=ProtectionFactorTable.PathMm(face,angle);
         if(ApplyPassive(reached,pending.Entity,"Skipped plate",path*factor,out var before,out var after))
             Note(reached,pending.Entity,pending.HitId,(threat is {} shown?ProtectionLine.Text(table.Label,path,factor,shown,angle):table.Label+": passive only")+"; "+CassetteImpactPath.SkipReason(pending.GapMm),before,after,"materialReaction");
@@ -530,7 +570,7 @@ internal static partial class NativeMaterialReactions
         var value=fragment.GetBasePenetration(constant)*1000;
         return double.IsFinite(value)&&value>0?value:0;
     }
-    // A resistance native never charged, applied to the current budget by the native law P (1 - L/P)^0.715 (or a stop).
+    // Missing plate path is charged directly, with no native block to encode.
     private static bool ApplyPassive(NativeArmourBlockContext reached,int entity,string label,double resistance,out double beforeMm,out double afterMm)
     {
         beforeMm=0;afterMm=0;
@@ -538,7 +578,7 @@ internal static partial class NativeMaterialReactions
         var sim=reached.Sim;
         var before=CurrentBudgetMm(sim,reached.Index,out var constant);
         if(!(before>0))return false;
-        var target=CassetteImpactPath.NativePassive(before,resistance);
+        var target=reached.Rod.Valid?Math.Max(0,before-resistance):CassetteImpactPath.NativePassive(before,resistance);
         if(!(target<before))return false;
         beforeMm=before;
         return WriteBudget(reached,entity,label,constant,before,target,out afterMm);

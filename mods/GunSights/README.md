@@ -5,7 +5,7 @@ Gun Sights replaces the stock gunner's sight picture in Sprocket with period sig
 - Version: 0.3.0
 - Needs: no other mod
 - Works better with: Sprocket Expanded Ballistics, which supplies the loaded and next round shown in the sight
-- Game version tested: 0.2.56.2
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

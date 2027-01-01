@@ -187,6 +187,9 @@ jobs:
           heading = f"Sprocket Cold War Pack (v{version})"
           replace(r"Sprocket Cold War Pack \(v[0-9.]+\)", heading)
           after = after.replace("Cupolas (0.1.0)", "Cupolas (0.1.1)")
+          if version == "1.6.0":
+              replace(r"Tactical AI \(0\.1\.[56]\)", "Tactical AI (0.1.6)")
+              replace(r"Smoke Launchers \(0\.(?:2\.5|3\.0)\)", "Smoke Launchers (0.3.0)")
           # Keep the optional tank pack and all other installation instructions intact.
           title = "[size=4][b]" + heading + "[/b][/size]"
           replace(re.escape(title) + r"(?:\n\[b\]Game version\[/b\] Sprocket [0-9.]+)?",

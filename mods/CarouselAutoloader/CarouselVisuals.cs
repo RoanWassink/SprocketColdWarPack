@@ -24,6 +24,7 @@ internal static class CarouselVisuals
         internal readonly List<Renderer> Native = new();
         // 0.2.31: cassettes and rounds hang under this transform; a stock change turns it (the lift and the mechanism stay).
         internal GameObject? Ring;
+        internal CarouselVisualMesh[] HitMeshes=Array.Empty<CarouselVisualMesh>();
         internal int LiftSlot;
         internal int RingPitchSlots;
         internal bool Stacked;
@@ -179,6 +180,7 @@ internal static class CarouselVisuals
             LiftSlot = CarouselModelGeometry.LiftSlotFor(ringPitch, liftTarget), TargetSource = targetSource,
             CapacityReason = size.Reason ?? "", Level = choice.Level, BasketTop = size.DepthMm / 1000.0,
             LiftTop = geometry.Where(m => m.Material == "Mechanism").SelectMany(m => m.Vertices).Select(v => v.Y).DefaultIfEmpty(0).Max() };
+        visual.HitMeshes=geometry.Where(g=>g.Material is "Projectile" or "Charge").ToArray();
         Models[basket.Pointer] = visual;
         Generators[generator.Pointer] = visual;
         visual.Native.AddRange(native);
@@ -282,6 +284,32 @@ internal static class CarouselVisuals
         else SetAngle(visual,angle);
         if(Plugin.DetailedLogging) LogStock(visual,remaining,previous,smooth);
     }
+    internal static bool HitOccupied(BasketState state,int stock,Vector3 start,Vector3 end)
+    {
+        var basket=state.Basket;
+        if(Models.TryGetValue(basket.Pointer,out var visual)&&visual.Root!=null&&visual.Capacity==state.Size.Capacity)
+        {
+            var inverse=Quaternion.Euler(0,(float)(-visual.Angle*180/Math.PI),0);
+            Vector3 Local(Vector3 p)=>inverse*visual.Root.transform.InverseTransformPoint(p);
+            return LoaderIgnition.Path(Local(start),Local(end)).HitsRing(visual.HitMeshes,visual.Capacity,
+                visual.RingPitchSlots,visual.LiftSlot,stock);
+        }
+        // The native hit mesh is still present when the optional model is off.
+        var generator=basket.generator?.TryCast<BasketGenerator>();
+        if(generator==null||state.HitMeshes.Length==0)return false;
+        var bounds=generator.LocalBounds;var scale=basket.Scale;
+        int n=state.Size.Capacity,pitch=state.Layout==CarouselLayout.StackedUnitary?state.Size.SlotsPerTier:n;
+        if(pitch<=0)return false;
+        var rotation=Quaternion.Euler(0,Math.Max(0,n-stock-1)*360f/pitch,0);
+        Vector3 ConvertPoint(Vector3 p)
+        {
+            var local=generator.transform.InverseTransformPoint(p)-new Vector3(bounds.center.x,bounds.min.y,bounds.center.z);
+            return rotation*new Vector3(local.x*Math.Abs(scale.x),local.y*Math.Abs(scale.y),local.z*Math.Abs(scale.z));
+        }
+        return LoaderIgnition.Path(ConvertPoint(start),ConvertPoint(end)).HitsRing(state.HitMeshes,n,pitch,
+            CarouselModelGeometry.LiftSlotFor(pitch,null),stock);
+    }
+
     private static void SetAngle(Visual visual, double radians)
     {
         visual.Angle=radians;
@@ -453,6 +481,10 @@ internal static class CarouselVisuals
     internal static void SupplyReady(LoadTask __instance)
     {
         if (!CarouselRuntime.Mechanical(__instance,out var state)) return;
+        RefreshStock(state);
+    }
+    internal static void RefreshStock(BasketState state)
+    {
         if(!Models.TryGetValue(state.Basket.Pointer,out var visual)) return;
         Guard(state.Basket, () =>
         {

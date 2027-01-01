@@ -43,7 +43,7 @@ internal static class RuntimeCompositePlateEdit
     /// point and every corner thickness, so the shape stays as the user drew it. A plate that is not composite yet is converted in the same step (Undo leaves a normal plate).
     /// Refused, with nothing changed: a plate in layers (Back to box first), and a plate whose pieces are not all closed (the open edges are named).
     /// </summary>
-    internal static bool TrySolidBlock(PlateStructureEditor editor,string materialId,bool convert,out string message)
+    internal static bool TrySolidBlock(PlateStructureEditor editor,string materialId,bool convert,out string message,bool parallel=false)
     {
         message="Select a Composite armour plate.";
         if(editor==null||editor.Component==null)return false;
@@ -63,7 +63,7 @@ internal static class RuntimeCompositePlateEdit
         }
         catch(Exception ex){message=SolidBlockApply.Label+": the plate could not be read ("+ex.Message+"). Nothing changed.";return false;}
         if(!shape.Closed){message=SolidBlockApply.Label+": "+shape.Refusal;Plugin.ModLog.LogInfo("[Solid block] Apply refused on plate #"+plate.VUID.Value+": "+shape.Refusal);return false;}
-        var ok=Run(editor,materialId,null,ThicknessMode.SolidBlock,wasComposite,SolidBlockApply.Label,"",out message);
+        var ok=Run(editor,materialId,null,ThicknessMode.SolidBlock,wasComposite,SolidBlockApply.Label,"",out message,parallel:parallel);
         if(!ok)return false;
         double? density=RuntimeArmourResponses.Snapshot.Cassettes?.TryGetValue(materialId,out var model)==true&&model!=null?model.Passive.Density:null;
         message=SolidBlockApply.Label+": "+(wasComposite?"":"converted to a composite plate; ")+SolidBlockApply.Shape(shape.Pieces,shape.VolumeM3,density)+" "+SolidBlockApply.ColliderSummary+(thick.Faces>0?" "+SolidBlockApply.Thick(thick.Faces,thick.MaxMm):"");
@@ -158,7 +158,7 @@ internal static class RuntimeCompositePlateEdit
     }
     /// <summary>0.22.80: the copy of the game and the reason, when the copy check of a prepared plan refused it (set in Change, read once by TryPrepared).</summary>
     private static (string Json,string Problem)? CopyRefusal;
-    private static bool Run(PlateStructureEditor editor,string materialId,double? depthMm,ThicknessMode mode,bool oldWasComposite,string opName,string done,out string message,PreparedComposerFill? prepared=null,bool report=true)
+    private static bool Run(PlateStructureEditor editor,string materialId,double? depthMm,ThicknessMode mode,bool oldWasComposite,string opName,string done,out string message,PreparedComposerFill? prepared=null,bool report=true,bool parallel=false)
     {
         Change? change=null;
         try
@@ -170,7 +170,18 @@ internal static class RuntimeCompositePlateEdit
             var selected=SelectedFaces(editor,SnapshotUse.Fresh,out var unreadable);
             var before=PlateMeshAccess.Read(component,"apply",SnapshotUse.Fresh);
             if(unreadable||before==null){message=PlateMeshAccess.Busy;return false;}
-            change=new Change(component,editor,materialId,depthMm,mode,oldWasComposite,selected,before,prepared);
+            string? solidName=null;
+            if(mode==ThicknessMode.SolidBlock)
+            {
+                solidName=CompositePlate.SolidBlockName;
+                if(parallel)
+                {
+                    var plane=selected==null?SolidLayerPlane.Read(component.Mesh.ToMeshBlueprint(false)?.Name):SolidLayerPlane.Select(before,selected);
+                    if(plane==null){message="Select one front face to set the layer direction. Nothing changed.";return false;}
+                    solidName=plane.Value.MeshName;
+                }
+            }
+            change=new Change(component,editor,materialId,depthMm,mode,oldWasComposite,selected,before,prepared,solidName);
             var pending=change;
             var callbacks=new VehicleOperationCallbacks
             {
@@ -227,9 +238,9 @@ internal static class RuntimeCompositePlateEdit
         internal string LogPrefix=>actionLabel!=null?actionLabel+": ":mode==ThicknessMode.FillToWall?"Fill to wall: ":mode==ThicknessMode.ToBackPlane?"Thicken to back plane: ":"Composite mesh: ";
         internal bool Applied;
         internal string? Error;
-        internal Change(PlateStructure component,PlateStructureEditor editor,string materialId,double? depthMm,ThicknessMode mode,bool oldWasComposite,bool[]? selected,PlateMeshSnapshot before,PreparedComposerFill? prepared=null)
+        internal Change(PlateStructure component,PlateStructureEditor editor,string materialId,double? depthMm,ThicknessMode mode,bool oldWasComposite,bool[]? selected,PlateMeshSnapshot before,PreparedComposerFill? prepared=null,string? solidName=null)
         {
-            originalName=component.Mesh.ToMeshBlueprint(false)?.Name;preparedName=prepared?.Plan.MeshName??(CompositePlate.ModeFromName(originalName)==mode?originalName:null);
+            originalName=component.Mesh.ToMeshBlueprint(false)?.Name;preparedName=solidName??prepared?.Plan.MeshName??(CompositePlate.ModeFromName(originalName)==mode?originalName:null);
             actionLabel=prepared?.Plan.Label;this.component=component;this.mode=mode;designerOnly=prepared!=null;applicationEditor=editor.Gateway.Editor;register=component.Vehicle.Meshes;
             reference=component.VehicleObject.GetReference();componentId=component.ComponentID;vehiclePointer=component.Vehicle.Pointer;
             // Native references hold both meshes while undo history can revisit them.

@@ -17,6 +17,22 @@ internal static class Feat02252SpentRenderTests
         Check(!SpentCellRenderPolicy.ExactOwner(984,985,984,true),"foreign group rejected");
         Check(!SpentCellRenderPolicy.ExactOwner(984,984,985,true),"neighbour cell renderer rejected");
         Check(!SpentCellRenderPolicy.ExactOwner(984,984,984,false),"replaced/default mesh rejected");
+        var index=new EraRenderIndex();
+        for(int i=1;i<=2000;i++)
+        {
+            index.Add(1,i,i);
+            index.Add(1,i,3000+(i-1)/2);
+        }
+        index.Add(1,1,1);
+        index.Add(2,1,4100);
+        Check(index.Targets(1,1)?.SetEquals(new IntPtr[]{1,3000})==true,"one activation selects only its unit and housing among 3000 renderers");
+        Check(index.Targets(2,1)?.SetEquals(new IntPtr[]{4100})==true,"same VUID on a second root is isolated");
+        index.Forget(3000);
+        Check(index.Targets(1,1)?.Count==1&&index.Targets(1,2)?.Count==1,"housing release removes both subscriptions");
+        index.Forget(1);index.Add(2,7,1);
+        Check(index.Targets(1,1)==null&&index.Targets(2,7)?.Contains(1)==true,"pointer reuse leaves no old listener");
+        index.Clear();
+        Check(index.Targets(2,7)==null&&index.Targets(1,1999)==null,"unload clears all routes");
         foreach(var variant in new[]{"reliktHull","reliktTurret","reliktSide","nizhPanel","dupletHull","dupletTurret","dupletSide"})
         foreach(var size in new[]{(1d,1d),(2d,2d),(-2d,2d),(3d,2d)})
         {

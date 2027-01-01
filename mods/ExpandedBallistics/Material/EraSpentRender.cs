@@ -76,6 +76,8 @@ internal static class EraSpentRender
     // Managed vertex data of the existing state OBJ files, read once at load/build time (never during combat).
     private static readonly Dictionary<string,Vector3[]> HousingLooks=new(StringComparer.Ordinal);
     private static readonly HashSet<IntPtr> Pending=new();
+    private static readonly EraRenderIndex Index=new();
+    private static readonly HashSet<IntPtr> Unresolved=new();
     private static readonly HashSet<string> Warnings=new();
     private static int mainThread,lastFrame=-1,logs,housingLogs;
     private static bool started;
@@ -86,7 +88,7 @@ internal static class EraSpentRender
         PlacedEra.Activated-=Activated;started=false;
         foreach(var o in Owners.Values)Restore(o);
         foreach(var h in Housings.Values)h.Book.Restore(UnityHousingHost.Shared);
-        Owners.Clear();Housings.Clear();Pending.Clear();Sources.Clear();HousingSources.Clear();HousingLooks.Clear();Warnings.Clear();lastFrame=-1;
+        Owners.Clear();Housings.Clear();Pending.Clear();Index.Clear();Unresolved.Clear();Sources.Clear();HousingSources.Clear();HousingLooks.Clear();Warnings.Clear();lastFrame=-1;
     }
     internal static void Register(Mesh mesh,int[]? cells=null)=>Sources[mesh.Pointer]=new(mesh,mesh.GetInstanceID(),cells);
     // The intact (state 0) housing render mesh built by ReliktPrototype.Geometry; it stays native/cache owned.
@@ -161,25 +163,33 @@ internal static class EraSpentRender
     }
     internal static void Forget(VehicleObjectModel model)
     {
+        Index.Forget(model.Pointer);
+        Unresolved.Remove(model.Pointer);
         if(Owners.Remove(model.Pointer,out var owner))Restore(owner);
         if(Housings.Remove(model.Pointer,out var housing))housing.Book.Restore(UnityHousingHost.Shared);
         Pending.Remove(model.Pointer);
     }
     private static void Activated(PlacedEraActivation a)
     {
-        // Notification only queues an exact, already registered live owner.
-        foreach(var entry in Owners)
+        // A newly tracked model is already pending. Reconcile indexes its live
+        // identity and any exact siblings before reading the authoritative ledger.
+        // Late renderers and incomplete sibling sets can retry on activation.
+        foreach(var key in Unresolved)QueueModel(key);
+        if(Index.Targets(a.VehicleRootPointer,a.ComponentVuid) is {} targets)foreach(var key in targets)QueueModel(key);
+        void QueueModel(IntPtr key)
         {
-            var m=entry.Value.Model;
-            if(m!=null&&m.VUID.Value==a.ComponentVuid&&m.VehicleRoot?.Pointer==a.VehicleRootPointer&&m.Vehicle?.Pointer==a.VehiclePointer)
-            {entry.Value.Attempts=0;Pending.Add(entry.Key);}
-        }
-        // Housings of the same exact vehicle/root are queued; the drain recounts their own units from the ledger.
-        foreach(var entry in Housings)
-        {
-            var m=entry.Value.Model;
-            if(m!=null&&m.VehicleRoot?.Pointer==a.VehicleRootPointer&&m.Vehicle?.Pointer==a.VehiclePointer)
-            {entry.Value.Attempts=0;entry.Value.Activated=true;Pending.Add(entry.Key);}
+            if(Owners.TryGetValue(key,out var owner))
+            {
+                var m=owner.Model;
+                if(m!=null&&m.VUID.Value==a.ComponentVuid&&m.VehicleRoot?.Pointer==a.VehicleRootPointer&&m.Vehicle?.Pointer==a.VehiclePointer)
+                {owner.Attempts=0;Pending.Add(key);}
+            }
+            else if(Housings.TryGetValue(key,out var housing))
+            {
+                var m=housing.Model;
+                if(m!=null&&m.VehicleRoot?.Pointer==a.VehicleRootPointer&&m.Vehicle?.Pointer==a.VehiclePointer)
+                {housing.Attempts=0;housing.Activated=true;Pending.Add(key);}
+            }
         }
     }
     internal static void ResetForEdit()
@@ -194,7 +204,7 @@ internal static class EraSpentRender
     }
     internal static void Tick()
     {
-        if(LiveImpact||Environment.CurrentManagedThreadId!=mainThread||Time.frameCount==lastFrame)return;
+        if(LiveImpact||Environment.CurrentManagedThreadId!=mainThread||Pending.Count==0||Time.frameCount==lastFrame)return;
         lastFrame=Time.frameCount;
         foreach(var key in Pending.ToArray())
         {
@@ -202,16 +212,16 @@ internal static class EraSpentRender
             {
                 try{if(ReconcileHousing(housing)){Pending.Remove(key);continue;}}
                 catch(Exception ex){WarnHousing($"vuid={housing.Model?.VUID.Value}: {ex.Message}");}
-                if(++housing.Attempts>=180){Pending.Remove(key);WarnHousing($"vuid={housing.Model?.VUID.Value}: renderer not ready after 180 frames; intact look retained.");}
+                if(++housing.Attempts>=180){Pending.Remove(key);Unresolved.Add(key);WarnHousing($"vuid={housing.Model?.VUID.Value}: renderer not ready after 180 frames; intact look retained.");}
                 continue;
             }
             if(!Owners.TryGetValue(key,out var owner)){Pending.Remove(key);continue;}
             try
             {
-                if(Reconcile(owner)){Pending.Remove(key);continue;}
+                if(Reconcile(owner)){Pending.Remove(key);Unresolved.Remove(key);continue;}
             }
             catch(Exception ex){Warn(ex.Message);}
-            if(++owner.Attempts>=180){Pending.Remove(key);Warn("ERA renderer not ready after 180 frames; visible fallback retained.");}
+            if(++owner.Attempts>=180){Pending.Remove(key);Unresolved.Add(key);Warn("ERA renderer not ready after 180 frames; visible fallback retained.");}
         }
     }
     // Exact own-unit membership, as the 0.22.50 count rule: one sibling of the same object and root per id.
@@ -230,6 +240,7 @@ internal static class EraSpentRender
             match=sibling;
         }
         if(match==null)return HousingMember.Missing;
+        Index.Add(root,match.VUID.Value,housing.Pointer);
         return PlacedEra.IsSpent(root,match.VUID.Value)?HousingMember.Spent:HousingMember.Intact;
     }
     private static bool ReconcileHousing(HousingOwner owner)
@@ -237,14 +248,18 @@ internal static class EraSpentRender
         var host=UnityHousingHost.Shared;
         var m=owner.Model;
         if(!OwnHousing(m,out var preset)||m.VehicleRoot is not {} root||m.Model is not {} native)return false;
+        Index.Forget(m.Pointer);
         var visuals=preset.HousingDamageVisuals!;
         int state=HousingSpentPolicy.State(preset.HousingActiveIds,visuals,id=>Member(m,root.Pointer,id));
         bool activated=owner.Activated;owner.Activated=false;
         if(state==HousingSpentPolicy.FailClosed)
         {
+            Index.Forget(m.Pointer);
+            Unresolved.Add(m.Pointer);
             if(activated)WarnHousing($"housing {m.ComponentID} vuid={m.VUID.Value}: an own unit is missing, duplicate or foreign; current look retained.");
             return true;
         }
+        Unresolved.Remove(m.Pointer);
         if(state==owner.Book.State&&owner.Wrapper==native.Pointer&&owner.Book.AllOwned(host))return true;
         owner.Book.Restore(host);owner.Wrapper=native.Pointer;
         if(state==0)return true;
@@ -277,6 +292,8 @@ internal static class EraSpentRender
     {
         var m=owner.Model;
         if(!Own(m)||m.VehicleRoot is not {} root||m.Model is not {} native)return false;
+        Index.Forget(m.Pointer);
+        Index.Add(root.Pointer,m.VUID.Value,m.Pointer);
         var version=PlacedEra.SpentVersion(root.Pointer,m.VUID.Value);
         if(owner.Version==version&&owner.Wrapper==native.Pointer&&owner.Views.All(v=>v.OwnCopy))return true;
         Restore(owner);

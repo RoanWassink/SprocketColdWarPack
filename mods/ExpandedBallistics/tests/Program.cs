@@ -1,4 +1,6 @@
 using SprocketExpandedBallistics;
+if(args.Length==2&&args[0]=="--replay-backing"){DartPerformanceTests.ReplayBacking(args[1]);return;}
+if(args.Length==2&&args[0]=="--verify-backing"){DartPerformanceTests.VerifyBacking(args[1]);return;}
 if(args.Contains("--feat116-only")){var n=0;var bad=0;Feat022116ArchiveAndAddTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT116 ONLY: {n} checks, {bad} failures");return;}
 if(args.Contains("--feat115-only")){var n=0;var bad=0;Feat022115SolidBlockWedgeTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT115 ONLY: {n} checks, {bad} failures");return;}
 if(args.Contains("--feat114-only")){var n=0;var bad=0;Feat022114EraSurfaceTests.Run((ok,t)=>{n++;Console.WriteLine((ok?"PASS ":"FAIL ")+t);if(!ok){bad++;Environment.ExitCode=1;}});Console.WriteLine($"FEAT114 ONLY: {n} checks, {bad} failures");return;}
@@ -1110,6 +1112,14 @@ ModularChecks.Run(Check);
 Console.WriteLine($"MODULAR SHELL COMPILER PASS: {checks} checks.");
 FunctionalChecks.Run(Check);
 LongRodTests.Run(Check);
+CompositeImpactAuditTests.Run(Check);
+ProjectileCompositeTests.Run(Check);
+DartPerformanceTests.Run(Check);
+DartTestDrawingTests.Run(Check);
+DartLightTests.Run(Check);
+PayloadTests.Run(Check);
+SandboxRangeTests.Run(Check);
+LayeredContinuationTests.Run(Check);
 Console.WriteLine($"FUNCTIONAL MODULAR SHELL PASS: {checks} checks.");
 
 WireChecks.Run(Check);

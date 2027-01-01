@@ -66,7 +66,7 @@ internal static class ImpactMath
     internal const float ExplosionFlashCandela = 1800000f, ExplosionFlashRange = 42f, ExplosionFlashDuration = 0.22f;
     internal const float CookoffFlashCandela = 2600000f, CookoffFlashRange = 55f, CookoffFlashDuration = 1.15f;
     internal const float EraFlashCandela = 280000f, EraFlashRange = 14f, EraFlashDuration = 0.09f;
-    internal const float HeatFlashCandela = 550000f, HeatFlashRange = 22f, HeatFlashDuration = 0.11f;
+    internal const float HeatFlashCandela = 550000f, HeatFlashRange = 22f, HeatFlashDuration = 0.17f;
     internal const float HeshFlashCandela = 850000f, HeshFlashRange = 30f, HeshFlashDuration = 0.15f;
     internal const float ApheFlashCandela = 260000f, ApheFlashRange = 12f, ApheFlashDuration = 0.09f;
 
@@ -86,6 +86,16 @@ internal static class ImpactMath
         var cal = float.IsFinite(calibreMm) && calibreMm > 0f ? Math.Clamp(calibreMm, 12f, 300f) : 75f;
         var m = ClampMult(multiplier);
         return Math.Clamp(MathF.Pow(cal / 100f, 0.65f) * m, 0.25f, 3.5f);
+    }
+
+    // The impact event reports rod width rather than bore diameter for darts.
+    // Use speed to give a fast, narrow strike a more readable flash and spray.
+    internal static float KineticScale(float calibreMm,float multiplier,float speed)
+    {
+        float baseScale=ImpactScale(calibreMm,multiplier);
+        if(!float.IsFinite(speed)||!(calibreMm>0&&calibreMm<55))return baseScale;
+        float speedWeight=Math.Clamp((speed-1050f)/500f,0f,1f);
+        return baseScale+Math.Max(0,ImpactScale(53,multiplier)-baseScale)*speedWeight;
     }
 
     // 0.5.3: Realistic compact sizing for ERA cassette tiles, HEAT backsplash, HESH squash charge and internal APHE.
@@ -123,6 +133,17 @@ internal static class ImpactMath
     };
 
     // Guarantees outward blast direction faces away from armor/hull rather than into it.
+    internal static Vector3 HeatOutwardAxis(Vector3 normal,Vector3 velocity)
+    {
+        var face=ResolveOutwardAxis(normal,velocity);
+        // The native effect normal can point almost straight up on a sloped turret.
+        // Keep the backsplash and light on the side the round arrived from.
+        var speedSq=velocity.LengthSquared();
+        if(!float.IsFinite(speedSq)||speedSq<=.01f)return face;
+        var back=-Vector3.Normalize(velocity);
+        return Vector3.Dot(face,back)>=.8f?face:Vector3.Normalize(face+back);
+    }
+
     internal static Vector3 ResolveOutwardAxis(Vector3 hitNormal, Vector3 hitVelocity)
     {
         static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);

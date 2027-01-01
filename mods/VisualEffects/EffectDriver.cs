@@ -53,6 +53,7 @@ public sealed class EffectDriver:MonoBehaviour
         internal Panel Side,Front;
         internal Vector3 Origin,Forward,Up;
         internal float Scale;
+        internal float AtlasOffset;
         internal Shot(Transform parent,Shader shader,Texture2D side,Texture2D front,int id,List<Object> resources)
         {
             Root=new GameObject("Visual shot "+id);resources.Add(Root);Root.transform.SetParent(parent,false);
@@ -146,6 +147,12 @@ public sealed class EffectDriver:MonoBehaviour
         for(var i=0;i<capacity;i++)pool.Add(new Shot(transform,shader,side,front,i,resources));
         Ready=true;Plugin.Instance.Trace($"Visual pool ready: {capacity} shots, two 4096x2048 atlases, shader {shader.name}");
     }
+    [HideFromIl2Cpp]
+    internal bool DrawSmokeScreens(Vector4[] centers,Camera? camera)
+    {
+        if(disposed||!IsMainThread||mode!=1||volume==null)return false;
+        return volume.DrawSmokeScreens(centers,camera);
+    }
     public void Update()
     {
         if(disposed)return;
@@ -168,7 +175,7 @@ public sealed class EffectDriver:MonoBehaviour
             for(var i=0;i<pool.Count;i++)
             {
                 if(!active[i])continue;
-                var shot=pool[i];var frame=EffectMath.Frame(now-births[i]);
+                var shot=pool[i];var frame=EffectMath.Frame(now-births[i]+shot.AtlasOffset);
                 if(frame<0){active[i]=false;shot.Hide();continue;}
                 if(camera==null){shot.Hide();continue;}
                 Render(shot,camera,frame);
@@ -177,13 +184,15 @@ public sealed class EffectDriver:MonoBehaviour
         catch(Exception ex){Plugin.Instance.Warn(ex);Dispose();}
     }
     [HideFromIl2Cpp]
-    internal void Emit(Vector3 origin,Quaternion rotation,float calibre,Transform? cannonTransform=null)
+    internal void Emit(Vector3 origin,Quaternion rotation,float calibre,Transform? cannonTransform=null,float launcherLength=0)
     {
         if(!Ready||disposed||!IsMainThread||!Finite(origin)||!float.IsFinite(calibre))return;
         if(mode==0){loadingSkips++;return;}
         if(mode==1)
         {
-            var drawn=volume?.Emit(origin,rotation,calibre,cannonTransform);
+            var drawn=volume?.Emit(origin,rotation,calibre,cannonTransform,launcherLength);
+            if(launcherLength>0 && launcherReports++<6)
+                Plugin.Instance.Log.LogInfo($"[ATGM VFX] Dedicated tube {launcherLength:F2} m, rear exhaust and exit puff: {drawn??"off camera or out of range"}");
             reports++;
             Plugin.Instance.Trace(drawn!=null
                 ?$"Shot #{reports} Renderer=Volumetric calibre={calibre}mm world=({origin.x:F2},{origin.y:F2},{origin.z:F2}) {drawn}"
@@ -197,12 +206,15 @@ public sealed class EffectDriver:MonoBehaviour
         var max=EffectMath.Safe(Plugin.Instance.Distance.Value,1500,50,5000);
         if(camera==null||(camera.transform.position-origin).sqrMagnitude>max*max)return;
         var i=EffectMath.SelectSlot(births,active);var shot=pool[i];
+        if(launcherLength>0){origin-=forward*launcherLength;forward=-forward;}
         // Capture values only; no retained native transform/parent or recoil-driven position.
         shot.Origin=origin;shot.Forward=forward.normalized;shot.Up=up.normalized;
-        shot.Scale=EffectMath.Scale(calibre,Plugin.Instance.Multiplier.Value);
+        shot.Scale=EffectMath.Scale(calibre,Plugin.Instance.Multiplier.Value)*(launcherLength>0?.38f:1f);
         shot.Root.transform.position=origin;shot.Root.transform.rotation=Quaternion.identity;
         births[i]=Time.time;active[i]=true;
-        Render(shot,camera,0);
+        // The fallback atlas starts with a cannon flash. Skip to residual smoke.
+        shot.AtlasOffset=launcherLength>0?.36f:0;
+        Render(shot,camera,EffectMath.Frame(shot.AtlasOffset));
         reports++;Plugin.Instance.Trace($"Shot #{reports} Renderer=Billboard calibre={calibre}mm slot={i} world=({origin.x:F2},{origin.y:F2},{origin.z:F2}) scale={shot.Scale:F2} (ScaleMultiplier; atlas opacity, no density)");
     }
     [HideFromIl2Cpp]
@@ -221,6 +233,7 @@ public sealed class EffectDriver:MonoBehaviour
         if(desc!=null&&Plugin.Instance.Detailed.Value&&impactReports++<80)
             Plugin.Instance.Trace($"Cookoff #{impactReports} {desc} world=({pos.x:F2},{pos.y:F2},{pos.z:F2})");
     }
+    private int launcherReports;
     // Static and hidden from Il2Cpp: the private Shot parameter is not an Il2Cpp
     // type, which made class injection warn about an unsupported parameter.
     [HideFromIl2Cpp]

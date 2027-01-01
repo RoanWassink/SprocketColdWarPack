@@ -523,8 +523,8 @@ public static class DoctrineEngineTests
                 LosSeekXZ: puma250.PositionXZ);
 
             TacticalDecision pumaReloc = DoctrineEngine.Decide(puma250, new[] { belowDuneEnemy }, in zeroDistTerrain, new Vector2(100f, 500f), false, 20f);
-            Assert(pumaReloc.HasMoveWaypoint && !pumaReloc.StopToFire,
-                "Depression-blocked PeekABoom must move without braking in place");
+            Assert(pumaReloc.HasMoveWaypoint && !pumaReloc.StopToFire && pumaReloc.HoldFire,
+                "Depression-blocked PeekABoom must hold fire and move without braking in place");
             Assert(Vector2.Distance(puma250.PositionXZ, pumaReloc.WaypointXZ) >= TerrainMath.MinRelocationDistanceM,
                 "Relocation waypoint must NEVER be < 14m from current position");
             passed += 2;
@@ -648,6 +648,33 @@ public static class DoctrineEngineTests
             Assert(spawnClear.Intent != TacticalIntentKind.ReverseIntoDefilade && !spawnClear.HoldFire,
                 "Freshly spawned tank with clear LOS engages forward while loading round #1 instead of reversing");
             passed += 2;
+
+            // 13f. Terrain / dune trigger hold (0.1.6): committed manoeuvre MUST hold fire whenever either
+            //      HasGunLos or GunDepressionReachable drops false behind/on a sand dune, and release HoldFire
+            //      immediately once both are true.
+            UnitTacticalState oplot = CreateState(
+                TacticalArchetype.HullDownMbt,
+                MakeMbtSpecs("T-84 Oplot-M", penMm: 520f, reloadSec: 6.5f, reverseKph: 32f, stabilized: true),
+                canAngle: false,
+                useShootAndScoot: true,
+                fireOnMove: true);
+            oplot.PositionXZ = Vector2.Zero;
+            TargetCandidate duneBlocked = MakeTarget(1401, 520f, 320f, 80f, 120f, targetingMe: true) with { HasGunLos = false };
+            TacticalDecision seekLeg1 = DoctrineEngine.Decide(oplot, new[] { duneBlocked }, in spawnTerrain, new Vector2(0f, 800f), false, 10.0f);
+            Assert(seekLeg1.HoldFire, "Initial blocked dune LOS sets HoldFire = true");
+
+            // Next tick during committed leg: LOS cleared over crest, but hull still pitched uphill so depression unreachable!
+            TargetCandidate uphillNoDep = duneBlocked with { HasGunLos = true, GunDepressionReachable = false };
+            TacticalDecision seekLeg2 = DoctrineEngine.Decide(oplot, new[] { uphillNoDep }, in spawnTerrain, new Vector2(0f, 800f), false, 10.25f);
+            Assert(seekLeg2.HoldFire && !seekLeg2.FireOnTheMove,
+                "Committed manoeuvre on uphill dune backslope with unreachable depression MUST keep HoldFire = true");
+
+            // Once tank crests 7m forward and both HasGunLos && GunDepressionReachable are true, HoldFire releases!
+            oplot.PositionXZ = new Vector2(5f, 5f);
+            TargetCandidate crestedClear = duneBlocked with { HasGunLos = true, GunDepressionReachable = true };
+            TacticalDecision crestedDec = DoctrineEngine.Decide(oplot, new[] { crestedClear }, in spawnTerrain, new Vector2(0f, 800f), false, 11.0f);
+            Assert(!crestedDec.HoldFire, "Once crest and gun depression are both clear, HoldFire releases immediately");
+            passed += 3;
         }
 
         return passed;

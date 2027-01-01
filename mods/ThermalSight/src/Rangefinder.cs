@@ -37,6 +37,46 @@ internal static class Rangefinder
     private static Vector3 pendingDirection;
     private static RangefinderKind activeKind;
     private static RangefinderZeroRecord? zero;
+    private static Sprocket.Vehicles.UI.VehicleGunConverganceDisplay? display;
+    private static RangefinderZeroRecord? displayed;
+    private static float searchAfter;
+    private static bool displayWarning;
+
+    // Optional read-only link for Gun Sights. Never change the native dial or
+    // feed the displayed value back to the automatic elevation calculation.
+    public static float DisplayRange(IntPtr scope,IntPtr sight,float dial) =>
+        RangefinderZeroingPolicy.Readout(ready&&enabled.Value&&!measurementFailed?zero:null,
+            scope.ToInt64(),sight.ToInt64(),dial);
+
+    internal static void RefreshDisplay()
+    {
+        if(zero==null&&displayed==null)return;
+        try
+        {
+            var scope=player?.ScopeControl?.TryCast<ScopeController>();
+            if(scope==null){displayed=null;display=null;return;}
+            var sight=Current();
+            float dial=scope.GunConverganceDistance;
+            float value=sight!=null?DisplayRange(scope.Pointer,sight.Pointer,dial):dial;
+            var next=value!=dial?zero:null;
+            if(next==displayed&&(display!=null||next==null))return;
+            if(display==null)
+            {
+                if(Time.unscaledTime<searchAfter)return;
+                searchAfter=Time.unscaledTime+1;
+                display=UnityEngine.Object.FindObjectOfType<Sprocket.Vehicles.UI.VehicleGunConverganceDisplay>();
+            }
+            if(display==null||display.converganceDisplay==null)return;
+            display.OnGunConverganceChange(value);
+            displayed=next;
+        }
+        catch(Exception ex)
+        {
+            display=null;searchAfter=Time.unscaledTime+1;
+            if(!displayWarning)Plugin.Instance.Log.LogWarning("Could not update the sight distance. "+ex.Message);
+            displayWarning=true;
+        }
+    }
     // 0.5.0: last measured value for the night-sight HUD (read only; the text readout above is unchanged).
     internal readonly record struct Reading(double? Range, RangeStatus Status, int Echoes, bool Body, Vector3 SightDirection, IntPtr Vehicle, float At);
     internal static Reading Last;
@@ -56,8 +96,7 @@ internal static class Rangefinder
         return 2 * Math.Abs(component.Scale.x);
     }
     // Called from the native gun-layer aiming update while a measured automatic
-    // zero is still active. The returned range is the persistent measured native
-    // distance; it is not a one-frame FCS value.
+    // zero is still active. Retain the measured distance even above the dial limit.
     // Refusal names the failed condition while a zero is active (diagnostics only);
     // it stays null when there is no automatic zero to apply.
     internal static bool BallisticContext(out PlayerController controller, out GunnerSight sight,
@@ -252,20 +291,23 @@ internal static class Rangefinder
             if (setting == null) { Show($"{distance.Value:0} m / setting unavailable"); return; }
             try
             {
-                // Authoritative retained native distance, not a per-frame gun-elevation hack.
+                // Keep the manual dial within the game's limits. Only this sight's
+                // automatic correction receives the full measured range.
                 scope.SetGunConvergance((float)setting.Value);
-                zero = RangefinderZeroingPolicy.Commit(zero, scope.Pointer.ToInt64(), sight.Pointer.ToInt64(),
-                    linked!.Pointer.ToInt64(), scope.GunConverganceDistance);
+                zero = RangefinderZeroingPolicy.CommitAutomatic(zero, scope.Pointer.ToInt64(), sight.Pointer.ToInt64(),
+                    linked!.Pointer.ToInt64(), distance.Value, setting.Value, scope.GunConverganceDistance);
                 RangefinderBallistics.ResetDiagnostics();
-                Show($"{distance.Value:0} m / set {scope.GunConverganceDistance:0} m");
+                Show(zero is {} aim ? $"{distance.Value:0} m / automatic aim {aim.Range:0} m"
+                    : $"{distance.Value:0} m / automatic aim unavailable");
             }
             catch (Exception ex)
             {
-                Show($"{distance.Value:0} m / setting unavailable");
+                zero=null;
+                Show($"{distance.Value:0} m / automatic aim unavailable");
                 if (!warningLogged) { warningLogged = true; Plugin.Instance.Log.LogWarning("[Rangefinder] Native range setting failed; manual readings retained: " + ex.Message); }
             }
         }
-        if (readingLogs++ < 5) Plugin.Instance.Log.LogInfo($"[Rangefinder] Reading={result}; externalHits={distances.Count}; sight={sight.ComponentID}.");
+        if (readingLogs++ < 16) Plugin.Instance.Log.LogInfo($"[Rangefinder] Reading={result}; externalHits={distances.Count}; sight={sight.ComponentID}.");
     }
     private static void Show(string text) { result = text; expires = Time.unscaledTime + duration.Value; }
     private static int dropLogs;
@@ -293,6 +335,7 @@ internal static class Rangefinder
     internal static void Clear() { pendingDevice = null; sightId = IntPtr.Zero; resultVehicle = IntPtr.Zero; result = null; }
     internal static void Shutdown()
     {
+        zero=null;RefreshDisplay();display=null;displayed=null;
         ready = false; Clear(); zero = null; Last = default; player = null; time = null; nextByVehicle.Clear();
         if (measure != null) { Keybinds.Unregister(Owner, "rangefinder-measure"); measure = null; }
     }

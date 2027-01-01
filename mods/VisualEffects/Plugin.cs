@@ -21,6 +21,14 @@ namespace SprocketVisualEffects;
 public sealed class Plugin:BasePlugin
 {
     internal static Plugin Instance=null!;
+    // Managed optional entry point for Smoke Launchers. An empty buffer releases
+    // the screen even during a settings toggle or a scene change.
+    public static bool DrawSmokeScreens(Vector4[] centers,Camera? camera)
+    {
+        var plugin=Instance;
+        if(plugin==null || plugin.Driver==null)return false;
+        return plugin.Driver.DrawSmokeScreens(centers,plugin.Enabled.Value?camera:null);
+    }
     internal ConfigEntry<bool> Enabled=null!,Detailed=null!;
     internal ConfigEntry<float> Minimum=null!,Multiplier=null!,Distance=null!,VolumetricDensity=null!,VolumetricScale=null!;
     internal ConfigEntry<int> Capacity=null!,RaymarchSteps=null!,MaxVolumes=null!,MaxSparks=null!,MaxImpactVolumes=null!;
@@ -168,7 +176,15 @@ public sealed class Plugin:BasePlugin
             var t=__instance.transform;
             // B3/B4 anchor diagnostic without extra hook parameters: Setup parents its own
             // transform (worldPositionStays) to the cannon side, so t.parent is that transform.
-            p.Driver.Emit(t.position,t.rotation,calibre,t.parent);
+            float launcher=BallisticsApiClient.LauncherLength();
+            p.Driver.Emit(t.position,t.rotation,calibre,t.parent,launcher);
+            float vent=BallisticsApiClient.RearVentDistance();
+            if(launcher==0&&vent>0)
+            {
+                var exit=t.position-t.forward*vent;
+                p.Driver.Emit(exit,Quaternion.LookRotation(-t.forward,t.up),calibre*.59f);
+                p.Trace($"Rear vent at {exit}, direction {-t.forward}, distance {vent:F2} m");
+            }
         }
         catch(Exception ex){Instance.Warn(ex);}
     }

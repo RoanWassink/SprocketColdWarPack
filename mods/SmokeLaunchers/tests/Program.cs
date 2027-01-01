@@ -1,6 +1,32 @@
 using SprocketSmokeLaunchers;
+using System.Numerics;
 int checks=0;
 void Check(bool value,string name) { checks++; if(!value) throw new Exception(name); }
+// Move the cursor across neighbouring triangles on both sides of the native
+// abs(dot(up,normal)) = .99 switch. Compare the actual mounting feet as well.
+{
+    var feet=new List<Vector3>();
+    Launcher.Default.Build(feet,new List<int>());
+    var contact=feet.Where(p=>MathF.Abs(p.Y)<.00001f).ToArray();
+    Check(contact.Length>=8 && feet.Min(p=>p.Y)>-.00001f,"mounting feet on local Y=0");
+    foreach(var parent in new[]{Quaternion.Identity,Quaternion.CreateFromYawPitchRoll(.8f,.3f,-.21f)})
+    foreach(float yaw in new[]{0f,30f,-90f,180f})
+    {
+        var previous=Vector3.Zero;
+        foreach(float degrees in new[]{0f,7.9f,8f,8.2f,9f,45f,89f,90f,120f,179f,180f})
+        {
+            float angle=degrees*MathF.PI/180;
+            var normal=Vector3.Transform(new Vector3(0,MathF.Cos(angle),-MathF.Sin(angle)),parent);
+            var rotation=Launcher.MountRotation(parent,normal,yaw);
+            var forward=Vector3.Transform(Vector3.UnitZ,rotation);
+            Check(Vector3.Dot(Vector3.Transform(Vector3.UnitY,rotation),normal)>.99999f,"up follows face");
+            Check(contact.All(p=>Math.Abs(Vector3.Dot(normal,Vector3.Transform(p,rotation)))<.00001),"feet touch face");
+            if(degrees==0)Check(Vector3.Distance(forward,Vector3.Transform(new Vector3(MathF.Sin(yaw*MathF.PI/180),0,MathF.Cos(yaw*MathF.PI/180)),parent))<.00001,"manual rotation in parent frame");
+            if(degrees>=8 && degrees<=9)Check(Vector3.Dot(previous,forward)>.999f,"no heading jump across native threshold");
+            previous=forward;
+        }
+    }
+}
 // Part dates: German launcher 1942.01.01, modern bank 1945.01.01.
 Check(!SmokeDatePolicy.Allows(new DateTime(1941,12,31),SmokeDatePolicy.GermanLauncherDate),"German launcher unavailable one day early");
 Check(SmokeDatePolicy.Allows(new DateTime(1942,1,1),SmokeDatePolicy.GermanLauncherDate),"German launcher available on 1942.01.01");
@@ -73,8 +99,39 @@ for(int i=0;i<3;i++) {
 }
 Check(Math.Abs(TriLauncherGeometry.Azimuth(1)-30)<.001 && Math.Abs(TriLauncherGeometry.Azimuth(0)-9.24647)<.001 && Math.Abs(TriLauncherGeometry.Azimuth(2)-50.75360)<.001,"native measured axes");
 for(int banks=0;banks<=128;banks++) for(int slots=0;slots<=48;slots++)
-    Check(SmokeRules.CanVolley(banks,slots)==(banks>0 && banks<=8 && slots>=banks*3),"all-or-none capacity");
+    Check(SmokeRules.CanVolley(banks,slots)==(banks>0 && banks<=16 && slots>=banks*3),"all-or-none capacity");
 Check(SmokeRules.MaxClouds*SmokeRules.PuffsPerCloud==768,"hard particle budget");
+for(int shots=0;shots<=49;shots++) for(int free=0;free<=48;free++)
+    Check(SmokeRules.Fits(shots,free)==(shots>0 && shots<=free),"reserve the entire mixed salvo");
+var custom=(Launcher.Default with {Count=8,Columns=3,IntervalMs=200,HidePlate=true})
+    .WithAim(7,new Launcher.Aim(90,-180,100)).SwapInto(7,0);
+Check(Launcher.Load(custom.Save())==custom,"custom bank round-trip");
+Check(custom.PositionOf(7)==0 && custom.TubeAt(7)==0,"swap firing order");
+Check(custom.Delay(7)==.1f && custom.Delay(1)==.3f && custom.Delay(0)==1.5f,"cumulative delay in firing order");
+var small=Launcher.Load((custom with {Count=2}).Save());
+Check(small.TubeAt(0)==1 && small.TubeAt(1)==0 && (small with {Count=8})==custom,"retain hidden tubes and order");
+Check(Launcher.Load(custom.Save().Replace("71234560","71234567"))==Launcher.Default,"reject repeated tube ID");
+for(int tubes=1;tubes<=8;tubes++) for(int cols=1;cols<=8;cols++)
+{
+    var config=(custom with {Count=tubes,Columns=cols,HidePlate=false}).WithAim(0,new Launcher.Aim(0,180));
+    var points=new List<Vector3>(); var indices=new List<int>();
+    config.Build(points,indices);
+    Check(points.Count is >0 and <65535 && points.All(p=>float.IsFinite(p.LengthSquared())),"finite geometry within 16-bit mesh limit");
+    Check(indices.Count>0 && indices.Count%3==0 && indices.All(i=>i>=0 && i<points.Count),"valid mesh indices");
+    for(int i=0;i<tubes;i++)
+    {
+        Check(config.TubeAt(config.PositionOf(i))==i,"each tube fires once");
+        Check(Math.Abs(config.Axis(i).Length()-1)<1e-5,"unit launch axis");
+        Check(Math.Abs((config.Muzzle(i)-config.Base(i)).Length()-config.Length-TriLauncherGeometry.MuzzleClearance)<1e-5,"launch at tube mouth");
+    }
+}
+var eye=-20*Vector3.UnitZ; var target=-eye;
+Check(SmokeScreen.Blocks(eye,target,Vector3.Zero,1),"dense smoke intersects sight line");
+Check(!SmokeScreen.Blocks(eye,target,Vector3.Zero,.5f),"initial thin jet cannot hide a vehicle");
+Check(!SmokeScreen.Blocks(eye,target,2.7f*Vector3.UnitX,.9f),"screen starts close to grenade");
+Check(!SmokeScreen.Blocks(eye,target,Vector3.Zero,0) && !SmokeScreen.Blocks(eye,target,Vector3.Zero,25),"no obscuration before or after deployment");
+Check(!SmokeScreen.Blocks(eye,target,2*target,1) && !SmokeScreen.Blocks(eye,target,2*eye,1),"limit obscuration to the visible segment");
+Check(!SmokeScreen.Blocks(eye,target,5*Vector3.UnitY,1),"clear sight above or below the cloud");
 // Repeated spawn/volley cycles: full pool rejects a new volley without spending;
 // after expiry a fresh prepared vehicle can use the budget again.
 for(int cycle=0;cycle<500;cycle++)
@@ -89,8 +146,23 @@ for(int cycle=0;cycle<500;cycle++)
 }
 Check(SmokeRules.Opacity(0)==0 && SmokeRules.Opacity(25)==0,"opacity birth/end");
 Check(SmokeRules.Opacity(2)>.8 && SmokeRules.Opacity(20)>.8,"full opacity window");
-for(int i=0;i<=1000;i++) { float age=i*.04f; Check(SmokeRules.Opacity(age)>=0 && SmokeRules.Opacity(age)<=.82f,"opacity bounded"); }
+for(int i=0;i<=1000;i++) { float age=i*.04f; Check(SmokeRules.Opacity(age)>=0 && SmokeRules.Opacity(age)<=1f,"opacity bounded"); }
 Check(SmokeRules.Opacity(float.NaN)==0 && SmokeRules.Opacity(-1)==0,"invalid age safe");
+float transmission=1;
+for(int i=0;i<SmokeRules.PuffsPerCloud;i++)
+{
+    var center=PuffLayout.Center(i,5);
+    float u=2*center.X/PuffLayout.Size(i),v=2*center.Y/PuffLayout.Size(i);
+    transmission*=1-PuffLayout.TextureAlpha((int)((1-u)*31.5f),(int)((1-v)*31.5f),u*u+v*v);
+}
+Check(transmission is >0 and <.1f,"dense textured fallback core");
+Check(PuffLayout.Size(0,.1f)<.05f && Math.Abs(PuffLayout.Center(0,.1f).Y+SmokeRules.CenterHeight)<.005f,"fallback jet starts on the grenade");
+Check(PuffLayout.Size(15,.1f)<PuffLayout.Size(15,.5f) && PuffLayout.Size(15,.5f)<PuffLayout.Size(15,2),"fallback spreads from the jet");
+Check(SmokeRules.Advance(true,false,true),"advance effects when driving");
+Check(!SmokeRules.Advance(true,true,true) && !SmokeRules.Advance(false,false,true) &&
+      !SmokeRules.Advance(true,false,false),"no stale delta during photo, scene handoff or pause");
+Check(SmokeRules.HoldCombat(true,false,false,60) && SmokeRules.HoldCombat(false,false,false,.1f),"keep smoke and spent state in photo mode and handoff");
+Check(!SmokeRules.HoldCombat(false,false,false,1) && !SmokeRules.HoldCombat(true,false,true,0),"end on real exit to editor or prolonged missing combat");
 for(int i=0;i<3;i++) { var d=TriLauncherGeometry.Direction(i); float flight=2*15*d.Y/9.81f; float range=15*MathF.Sqrt(1-d.Y*d.Y)*flight; Check(flight>2.08 && flight<2.17 && range>22.8 && range<23,"native flat ground reference"); }
 Check(LaunchSound.OutputGain==2.8f,"requested louder cue without config migration");
 var pcm=LaunchSound.CreateSamples(); var repeat=LaunchSound.CreateSamples();
@@ -110,7 +182,7 @@ for(int puff=0;puff<SmokeRules.PuffsPerCloud;puff++) for(int tick=0;tick<=250;ti
         var c2=PuffLayout.Corner(puff,2,age,basis.Item1,basis.Item2);
         var c3=PuffLayout.Corner(puff,3,age,basis.Item1,basis.Item2);
         Check(System.Numerics.Vector3.Distance((c0+c1+c2+c3)/4,centre)<.00001f,"camera rotation preserves puff centre");
-        Check(Math.Abs(System.Numerics.Vector3.Distance(c0,c1)-PuffLayout.Size(puff))<.00001,"camera rotation preserves puff size");
+        Check(Math.Abs(System.Numerics.Vector3.Distance(c0,c1)-PuffLayout.Size(puff,age))<.00001,"camera rotation preserves puff size");
         Check(Math.Abs(c0.X)<12 && Math.Abs(c0.Y-1)<12 && Math.Abs(c0.Z)<12 && Math.Abs(c2.X)<12 && Math.Abs(c2.Y-1)<12 && Math.Abs(c2.Z)<12,"fixed mesh culling bounds contain puffs for all tested cameras/ages");
     }
 }

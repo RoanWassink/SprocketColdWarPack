@@ -75,6 +75,8 @@ internal static class TacticalAiController
         internal bool AmmoPlayableSettled;
         internal float LastAmmoSanitizeAt = -999f;
         internal float SpawnedAt;
+        internal readonly Dictionary<IntPtr, GunnerAITask> SuspendedGunnerTasks = new();
+        internal float BarrelBlockedSince = -999f;
     }
 
     private static readonly Dictionary<IntPtr, ManagedUnit> unitsByTank = new();
@@ -635,7 +637,19 @@ internal static class TacticalAiController
                 // Rely on latched live mechanism TargetAchievable feedback rather than momentary suspension bounce.
                 depOk = !(unit.NativeGunUnreachable
                     && unit.GunUnreachableSince >= 0f
-                    && (now - unit.GunUnreachableSince) >= 1.8f);
+                    && (now - unit.GunUnreachableSince) >= 1.1f);
+
+                if (hasLos && IsAlignedBarrelHittingTerrain(unit, other))
+                {
+                    if (unit.BarrelBlockedSince < 0f)
+                        unit.BarrelBlockedSince = now;
+                    else if ((now - unit.BarrelBlockedSince) >= 0.70f)
+                        hasLos = false;
+                }
+                else
+                {
+                    unit.BarrelBlockedSince = -999f;
+                }
             }
             else
             {
@@ -648,7 +662,7 @@ internal static class TacticalAiController
                     sampleNormal,
                     unit.GunHeightAboveGround,
                     ToXZ(other.Position),
-                    other.Position.y + 1.5f,
+                    other.Position.y + TerrainMath.TargetHullSampleHeightM,
                     state.Profile.GunDepressionMagnitudeDeg + 8f,
                     state.Profile.GunElevationMagnitudeDeg + 10f);
             }
@@ -816,22 +830,33 @@ internal static class TacticalAiController
             BallisticsBridge.TrySteerNextAmmo(tank, unit.MainCannon, decision.PreferredNextAmmo, Plugin.Detail);
         }
 
-        // 3. Fire Control: HoldFire ONLY when physical gun LOS is blocked AND a round is already loaded!
-        //    Keep FireAtWill while unloaded so manual loaders & Carousel/Bustle autoloaders load round #1 immediately!
-        bool holdTrigger = decision.HoldFire && state.GunLoaded;
-        SetFireModeSafe(cmd, holdTrigger ? FireMode.HoldFire : FireMode.FireAtWill);
-
         long selectedKey = decision.SelectedTargetKey;
         var targetVehicle = selectedKey != 0
             ? scratchVehicles.FirstOrDefault(v => v.Pointer.ToInt64() == selectedKey)
             : null;
 
+        // 3. Fire Control & Physical Trigger Gate:
+        //    CommanderAI.FireMode only sets CombatStrategy.fireMode and is ignored by FireWhenAimedGunnerAITask!
+        //    Therefore, whenever terrain blocks gun LOS, live barrel ray hits sand/obstacles, gun elevation/depression
+        //    cannot reach, or target is momentarily unseen, we also park GunnerAI.currentTask while keeping
+        //    FindAndAimAtTargetGunLayerTask alive so turrets stay pre-aimed without ever firing into terrain!
+        //    (VehicleWeaponLoadController loads rounds independently of FireMode and GunnerAI.)
+        bool liveBarrelOrStopBlocked = targetVehicle != null
+            && (unit.NativeGunUnreachable || IsAlignedBarrelHittingTerrain(unit, targetVehicle));
+        bool suppressTrigger = targetVehicle == null || decision.HoldFire || liveBarrelOrStopBlocked;
+        SetFireModeSafe(cmd, suppressTrigger ? FireMode.HoldFire : FireMode.FireAtWill);
+
         // 4. Unstuck recovery check when actively driving (stopping to shoot is never counted as stuck).
-        if (now < unit.RecoverUntil) return;
+        if (now < unit.RecoverUntil)
+        {
+            if (suppressTrigger)
+                ApplyGunnerTriggerGate(unit, suppressTrigger: true);
+            return;
+        }
         ReleaseRecoveryTask(unit);
 
         bool mustHaltToShoot = false;
-        if (targetVehicle != null && !decision.HoldFire)
+        if (targetVehicle != null && !suppressTrigger)
         {
             if (state.GunLoaded && unit.LastAttackTargetKey == selectedKey)
             {
@@ -899,18 +924,22 @@ internal static class TacticalAiController
         }
 
         // 5. Commander Sight Cone & Continuous Combat Engagement Channel:
-        //    Keep AttackOrder(OrderCancellationType.Explicit) alive across movement, halts, and brief sight flickers
-        //    so FindAndAimAtTargetGunLayerTask and FireWhenAimedGunnerAITask NEVER reset their acquire/fire timers!
+        //    Keep AttackOrder(OrderCancellationType.Explicit) alive across movement, halts, and terrain manoeuvres
+        //    so FindAndAimAtTargetGunLayerTask keeps turrets pre-aimed & locked, while ApplyGunnerTriggerGate
+        //    strictly prevents FireWhenAimedGunnerAITask from pulling the trigger into terrain!
         if (targetVehicle != null)
         {
-            SteerCommanderAttention(unit, targetVehicle, clearGunLos: !decision.HoldFire);
+            SteerCommanderAttention(unit, targetVehicle, clearGunLos: !suppressTrigger);
             ReleasePreAims(unit);
+            if (!suppressTrigger)
+                ApplyGunnerTriggerGate(unit, suppressTrigger: false);
+
             bool effectiveStopToFire = !decision.HasMoveWaypoint || mustHaltToShoot;
             bool effectiveFireOnMove = !effectiveStopToFire && decision.FireOnTheMove;
             bool attackActive = cmd.attackOrderCts is { WasCollected: false, IsCancellationRequested: false };
             byte enemyTeamByte = (byte)targetVehicle.ID.TeamID;
 
-            if (!attackActive || unit.LastAttackTeamByte != enemyTeamByte)
+            if (!attackActive || unit.LastAttackTeamByte != enemyTeamByte || (!suppressTrigger && HasAnyEmptyGunnerTask(cmd)))
             {
                 IssueAttackOrder(unit, targetVehicle, effectiveStopToFire, effectiveFireOnMove, now);
             }
@@ -921,10 +950,15 @@ internal static class TacticalAiController
                 unit.LastStopToFire = effectiveStopToFire;
                 unit.LastFireOnMove = effectiveFireOnMove;
             }
+
+            if (suppressTrigger)
+                ApplyGunnerTriggerGate(unit, suppressTrigger: true);
         }
         else if (now - state.LastContactAt <= 2.5f && cmd.attackOrderCts is { WasCollected: false, IsCancellationRequested: false })
         {
-            // Brief 2.5s sight-flicker grace (smoke/dust/crest): preserve active gun layer lock without resetting timers.
+            // Brief 2.5s sight-flicker grace (smoke/dust/crest): preserve gun-layer turret tracking,
+            // while gating GunnerAI so unseen enemies behind dunes are never fired at blindly!
+            ApplyGunnerTriggerGate(unit, suppressTrigger: true);
         }
         else
         {
@@ -1663,6 +1697,147 @@ internal static class TacticalAiController
         unit.AngleOrFaceTask = null;
     }
 
+    private static bool IsAlignedBarrelHittingTerrain(ManagedUnit unit, VehicleBehaviour targetVehicle)
+    {
+        try
+        {
+            Vector3 barrelFwd = default;
+            bool hasBarrelFwd = false;
+
+            var gunners = unit.Commander.gunners;
+            if (gunners is { Length: > 0 })
+            {
+                var wgo = gunners[0]?.Gunner?.WeaponGameObject;
+                if (wgo != null && !wgo.WasCollected)
+                {
+                    barrelFwd = wgo.transform.forward;
+                    hasBarrelFwd = true;
+                }
+            }
+
+            if (!hasBarrelFwd && unit.MainCannon != null && !unit.MainCannon.WasCollected)
+            {
+                barrelFwd = unit.MainCannon.transform.forward;
+                hasBarrelFwd = true;
+            }
+
+            if (!hasBarrelFwd)
+                return false;
+
+            var tankPos = unit.Tank.Position;
+            var targetPos = targetVehicle.Position;
+            var toTargetXZ = new Vector3(targetPos.x - tankPos.x, 0f, targetPos.z - tankPos.z);
+            var barrelXZ = new Vector3(barrelFwd.x, 0f, barrelFwd.z);
+            if (toTargetXZ.sqrMagnitude < 4f || barrelXZ.sqrMagnitude < 1e-4f)
+                return false;
+
+            // Only evaluate live barrel clearance once the turret is horizontally pointed near the target (<= 14 deg),
+            // so traversing away from an adjacent hill never causes a false block before alignment.
+            if (Vector3.Angle(barrelXZ, toTargetXZ) > 14f)
+                return false;
+
+            var gunOrigin = ResolveGunWorldOrigin(unit, tankPos);
+            float dist = Vector3.Distance(gunOrigin, targetPos);
+            return terrainProbe.IsBarrelRayBlockedByEnvironment(unit.Tank, gunOrigin, barrelFwd, targetVehicle, dist);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void ApplyGunnerTriggerGate(ManagedUnit unit, bool suppressTrigger)
+    {
+        try
+        {
+            var gunners = unit.Commander.gunners;
+            if (gunners == null) return;
+            int count = Math.Min(gunners.Length, 16);
+
+            if (suppressTrigger)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var gAi = gunners[i];
+                    if (gAi == null || gAi.WasCollected) continue;
+
+                    var cur = gAi.currentTask;
+                    if (cur != null && !cur.WasCollected)
+                    {
+                        unit.SuspendedGunnerTasks[gAi.Pointer] = cur;
+                        gAi.ClearTask();
+                    }
+
+                    var gunnerCtrl = gAi.Gunner;
+                    if (gunnerCtrl != null && gunnerCtrl.Firing)
+                        gunnerCtrl.Firing = false;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var gAi = gunners[i];
+                    if (gAi == null || gAi.WasCollected) continue;
+
+                    if (unit.SuspendedGunnerTasks.TryGetValue(gAi.Pointer, out var saved))
+                    {
+                        unit.SuspendedGunnerTasks.Remove(gAi.Pointer);
+                        if (gAi.currentTask == null
+                            && saved is { WasCollected: false, Finished: false, CancellationRequested: false })
+                        {
+                            gAi.currentTask = saved;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static bool HasAnyEmptyGunnerTask(CommanderAI cmd)
+    {
+        try
+        {
+            var gunners = cmd.gunners;
+            if (gunners == null || gunners.Length == 0) return false;
+            int count = Math.Min(gunners.Length, 16);
+            for (int i = 0; i < count; i++)
+            {
+                var gAi = gunners[i];
+                if (gAi == null || gAi.WasCollected) continue;
+                var ctrl = gAi.Gunner;
+                if (ctrl != null && ctrl.Functioning && gAi.currentTask == null)
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void ClearActiveGunnerTasks(CommanderAI cmd)
+    {
+        try
+        {
+            var gunners = cmd.gunners;
+            if (gunners == null) return;
+            int count = Math.Min(gunners.Length, 16);
+            for (int i = 0; i < count; i++)
+            {
+                var gAi = gunners[i];
+                if (gAi == null || gAi.WasCollected) continue;
+                gAi.ClearTask();
+                var ctrl = gAi.Gunner;
+                if (ctrl != null && ctrl.Firing)
+                    ctrl.Firing = false;
+            }
+        }
+        catch { }
+    }
+
     private static void CancelAttackIfActive(ManagedUnit unit)
     {
         try
@@ -1671,6 +1846,8 @@ internal static class TacticalAiController
             if (cts is { WasCollected: false, IsCancellationRequested: false }) cts.Cancel();
         }
         catch { }
+        unit.SuspendedGunnerTasks.Clear();
+        ClearActiveGunnerTasks(unit.Commander);
         unit.LastAttackTargetKey = 0;
         unit.LastAttackTeamByte = 255;
     }
@@ -1720,6 +1897,9 @@ internal static class TacticalAiController
 
     private static void CleanupUnitTasks(ManagedUnit unit, bool restoreFireMode)
     {
+        if (restoreFireMode)
+            ApplyGunnerTriggerGate(unit, suppressTrigger: false);
+        unit.SuspendedGunnerTasks.Clear();
         RestoreCommanderAttention(unit);
         ReleasePreAims(unit);
         ReleaseMoveTask(unit);

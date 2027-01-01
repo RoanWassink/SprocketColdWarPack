@@ -107,7 +107,7 @@ internal static class SolidBlockOverlay
     /// (a seam, a skin outside the shape) takes the d of the nearest point that has one. When this fails (no mesh, not closed, no front direction, no point with a d, an error),
     /// the plate keeps the one colour of <see cref="Apply"/> and <see cref="Report.BandRefusal"/> says why; nothing is thrown.
     /// </summary>
-    internal static OverlayCopy ApplyBands(OverlayCopy copy,string? meshJson,CassettePreset? preset,Vector3? forward,Report? report=null,Vector3? vehicleCentre=null)
+    internal static OverlayCopy ApplyBands(OverlayCopy copy,string? meshJson,CassettePreset? preset,Vector3? forward,Report? report=null,Vector3? vehicleCentre=null,SolidLayerPlane? plane=null)
     {
         report??=new Report();
         var solid=Apply(copy,meshJson,preset,report);
@@ -119,7 +119,7 @@ internal static class SolidBlockOverlay
             if(copy.Uv.Length!=copy.Vertices.Length){report.BandRefusal="the overlay has not one depth per point";return solid;}
             BandComputations++;
             var watch=System.Diagnostics.Stopwatch.StartNew();
-            var d=Depths(copy.Vertices,copy.Triangles,meshJson,f,report,vehicleCentre??report.VehicleCentre);
+            var d=plane?.Bands(copy.Vertices)??Depths(copy.Vertices,copy.Triangles,meshJson,f,report,vehicleCentre??report.VehicleCentre);
             watch.Stop();report.BandMs=watch.Elapsed.TotalMilliseconds;
             if(d==null)return solid;
             var uv=new Vector2[copy.Uv.Length];

@@ -130,7 +130,7 @@ internal sealed class SparkRenderer
     internal void UpdateFrame(float now, Camera? camera)
     {
         if (disposed || !root.activeSelf) return;
-        if (camera == null) { root.SetActive(false); return; }
+        if (camera == null) return;
         if (!hasLastTime) { hasLastTime = true; lastTime = now; }
         var dt = float.IsFinite(now) ? Math.Clamp(now - lastTime, 0f, 0.05f) : 0f;
         lastTime = now;
@@ -138,6 +138,7 @@ internal sealed class SparkRenderer
         var cam = camera.transform.position;
         var camN = N(cam);
         var live = 0;
+        bool pending = false;
 
         for (var i = 0; i < pool.Length; i++)
         {
@@ -149,7 +150,7 @@ internal sealed class SparkRenderer
             }
             SparkMath.ComputeQuad(pool[i], camN, out var q0, out var q1, out var q2, out var q3,
                 out var alpha, out var br, out var hot, out var cr, out var cg, out var cb);
-            if (alpha <= 1e-4f) continue;
+            if (alpha <= 1e-4f) { pending |= pool[i].Age < .012f; continue; }
             var b = live * 4;
             verts[b] = U(q0); verts[b + 1] = U(q1); verts[b + 2] = U(q2); verts[b + 3] = U(q3);
             var u1 = new Vector2(br, hot);
@@ -176,8 +177,8 @@ internal sealed class SparkRenderer
                 mesh.colors = cols;
                 prevLive = 0;
             }
-            hasLastTime = false;
-            root.SetActive(false);
+            hasLastTime = pending;
+            root.SetActive(pending);
             return;
         }
 

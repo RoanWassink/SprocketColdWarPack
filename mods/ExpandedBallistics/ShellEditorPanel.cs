@@ -10,7 +10,7 @@ namespace SprocketExpandedBallistics;
 /// Built once; every value comes from <see cref="ShellEditorModel"/> getters that read caches.
 /// The JSON Editor session stays available behind <c>[Shell editor] Use UI Kit = false</c>.
 /// </summary>
-internal static class ShellEditorPanel
+internal static partial class ShellEditorPanel
 {
     private static ConfigEntry<bool>? useKit;
     internal static bool UseKit=>useKit?.Value!=false;
@@ -67,6 +67,7 @@ internal static class ShellEditorPanel
     {
         refresh=refreshAction;redraw=redrawAction;lastCannon=cannon;
         cannonContext=Capture(cannon);
+        millimetres=true;advancedCalibration=false;dartView=null;
         eras??=ShellEraCatalogue.Load(Path.Combine(UnityEngine.Application.streamingAssetsPath,"Eras"));
         RuntimeShellEra.RefreshDiagnostics();
         eraWarning=RuntimeShellEra.DiagnosticWarning(cannon?.Vehicle);
@@ -113,7 +114,7 @@ internal static class ShellEditorPanel
             string? era=null;try{era=RuntimeShellEra.Era(vehicle);}catch(Exception){}
             return new(calibre,velocity,k,propellant,
                 d=>Sprocket.DamageModelling.PenetrationUtils.ComputePenetration(d.Diameter*1000,d.Mass,d.Velocity,d.PenetratorConstant),
-                profile=>RuntimeShellEra.ChemicalBudget(profile,calibre,vehicle),era);
+                profile=>RuntimeShellEra.ChemicalBudget(profile,calibre,vehicle),era,RuntimeSpall.Aphe,RuntimeSpall.Settings.ApheSpallMultiplier/4.0);
         }
         catch(Exception ex){Plugin.ModLog.LogWarning("[Shell editor] Cannon numbers unavailable: "+ex.Message);return null;}
     }
@@ -127,7 +128,7 @@ internal static class ShellEditorPanel
         p.AllowedContexts=UiContexts.Designer;
         p.StayOpenWhilePaused=true;
         p.OnCloseRequest=ConfirmIfDirty;
-        p.OnClose+=()=>{model=null;conflict=null;loadError=null;eraWarning=null;shownId=null;};
+        p.OnClose+=()=>{model=null;dartView=null;conflict=null;loadError=null;eraWarning=null;shownId=null;};
         p.DefaultAction(Save);
         p.AddKeyHint("Enter","save");
         p.AddShortcut("Ctrl+N",NewShell);
@@ -142,6 +143,7 @@ internal static class ShellEditorPanel
         var cols=p.Columns(440,0,400);
         BuildList(cols[0]);BuildForm(cols[1]);BuildLive(cols[2]);
         BuildTemplates(p.Page("templates","New shell"));
+        BuildDartPage(p.Page("dart","Test a dart"));
         Plugin.ModLog.LogInfo("[Shell editor] UI Kit panel created.");
     }
     private static Choice[] EraChoices()
@@ -219,7 +221,7 @@ internal static class ShellEditorPanel
             var view=scroll.Collapsible(ShellEditorText.GroupTitle(group),true);
             groupViews[group]=view;
             var body=view.Body;
-            body.Label(()=>model?.Description(group)??"",TextStyle.Small).Wrap();
+            body.Label(()=>model?.Behavior=="apfsds"?DartHelp(group):model?.Description(group)??"",TextStyle.Small).Wrap();
             if(ShellEditorModel.ModuleKey(group)!=null)
             {
                 var row=body.Row(8);
@@ -227,7 +229,18 @@ internal static class ShellEditorPanel
                 row.Dropdown(()=>model==null?Array.Empty<string>():model.ModuleLabels(group),()=>model?.ModuleIndex(group)??-1,i=>model?.SetModule(group,i))
                     .Accent().Width(360).Tooltip("Changing a module keeps all values; fields the module does not use are hidden and not checked or compiled.");
             }
-            foreach(var field in ShellEditorModel.FieldsIn(group))Field(body,field);
+            foreach(var field in ShellEditorModel.FieldsIn(group))
+            {
+                if(field.Key=="rodResponse")DartMaterials(body);
+                if(field.Key=="penetratorDiameterFactor")DartDimensions(body);
+                if(field.Key=="penetrationQuality")
+                {
+                    var setting=body.Row(8);setting.VisibleWhen(Detailed);
+                    setting.Label("Adjust penetration quality").Flex();
+                    setting.Toggle(()=>advancedCalibration,v=>advancedCalibration=v);
+                }
+                Field(body,field);
+            }
             if(group=="Carrier")Era(body);
         }
     }
@@ -235,8 +248,8 @@ internal static class ShellEditorPanel
     {
         var key=f.Key;var unit=ShellEditorText.Unit(f);
         var row=body.Row(8);
-        row.VisibleWhen(()=>model?.Active(key)==true).Error(()=>model?.FieldError(key))
-            .Tooltip(f.Choices!=null?$"{ShellEditorText.Caption(key)} ({key})":$"{ShellEditorText.Caption(key)}: {ShellEditorText.Number(f.Min,f.Step)} to {ShellEditorText.Number(f.Max,f.Step)} {unit}, step {ShellEditorText.Number(f.Step,f.Step)} ({key}).");
+        row.VisibleWhen(()=>model?.Active(key)==true&&ShowDartField(key)).Error(()=>model?.FieldError(key))
+            .Tooltip(f.Choices!=null?ShellEditorText.Caption(key):$"{ShellEditorText.Caption(key)} ranges from {ShellEditorText.Number(f.Min,f.Step)} to {ShellEditorText.Number(f.Max,f.Step)} {unit}.");
         row.Label(ShellEditorText.Caption(key),TextStyle.Value).Colour("#b8ad94").Flex();
         if(f.Choices!=null)
         {
@@ -275,9 +288,18 @@ internal static class ShellEditorPanel
         for(int i=0;i<ShellEditorModel.LiveLabels.Length;i++)
         {
             var line=i;var row=live.Row(8);
-            row.Label(ShellEditorModel.LiveLabels[line],TextStyle.Value).Colour("#b8ad94").Width(118);
-            row.Label(()=>model?.LiveValue(line)??"",TextStyle.Value).AlignRight().Flex();
+            row.Label(()=>line==7&&model?.Behavior=="aphe"?"Burst":ShellEditorModel.LiveLabels[line],TextStyle.Value).Colour("#b8ad94").Width(118);
+            row.Label(()=>model?.LiveValue(line)??"",TextStyle.Value).AlignRight().Wrap().Flex();
         }
+        var effect=live.Stack(4);
+        effect.VisibleWhen(()=>model?.LiveProfile?.Behavior is "aphe" or "hesh" or "heat");
+        effect.Canvas(134,d=>{
+            if(model?.LiveProfile is {} profile)
+                PayloadPreview.Draw(new CassetteComposerPanel.PainterSink(d),d.Size.x,profile,RuntimeSpall.Aphe);
+        }).Version(()=>model?.LiveStamp??0);
+        live.Button("Test and compare darts",ShowDartPage,ButtonStyle.Primary)
+            .VisibleWhen(()=>model?.Active("rodModel")==true)
+            .EnabledWhen(()=>cannonContext!=null&&model?.LiveProfile is {} profile&&DartPerformance.Supported(profile)&&model.ErrorCount==0);
         c.Section("Messages",()=>model?.Issues.Count??0);
         var scroll=c.ScrollView().Fill();
         scroll.Repeat<ShellIssue>(()=>model?.Issues??Array.Empty<ShellIssue>(),(issue,s)=>

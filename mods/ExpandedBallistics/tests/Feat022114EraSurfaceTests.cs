@@ -181,15 +181,18 @@ internal static class Feat022114EraSurfaceTests
         check(featureSrc.Contains("EraSurface.OnVehicleBuilt(__instance);") && featureSrc.Contains("EraSurface.Clear();"),
             "MaterialFeature wires OnVehicleBuilt and Clear");
 
-        int harmonyPatches = 0;
+        int harmonyPatches = 0, rangePatches = 0;
         foreach (string cs in Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories))
         {
             string rel = Path.GetRelativePath(root, cs).Replace('\\', '/');
             if (rel.StartsWith("tests/") || rel.StartsWith("work/") || rel.StartsWith("outputs/") || rel.StartsWith("tools/") || rel.StartsWith("obj/") || rel.StartsWith("bin/"))
                 continue;
-            harmonyPatches += Regex.Matches(File.ReadAllText(cs), @"\[HarmonyPatch\b").Count;
+            int count = Regex.Matches(File.ReadAllText(cs), @"\[HarmonyPatch\b").Count;
+            if (rel == "RuntimeSandboxRange.cs") rangePatches += count;
+            else harmonyPatches += count;
         }
-        check(harmonyPatches == 48, $"plugin Harmony patch count stays at 48 (actual={harmonyPatches})");
+        check(harmonyPatches == 48, $"non-range Harmony patch count stays at 48 (actual={harmonyPatches})");
+        check(rangePatches == 3, "flat range only patches spawn, reset and mission exit");
     }
 
     private static void CheckSeamless(byte[] rgba, int size, double maxAvgDiff, string label, Action<bool, string> check)

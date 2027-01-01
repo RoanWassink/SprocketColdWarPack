@@ -33,7 +33,7 @@ internal static class ShellBallistics
         return (diameter, length, mass);
     }
     internal static DartBallistics Calculate(double calibreMm, double vanillaVelocity,
-        ushort vanillaK, DartSettings settings)
+        ushort vanillaK, DartSettings settings,double sabotMassPercent=0)
     {
         if (!double.IsFinite(calibreMm) || calibreMm <= 0 || calibreMm > ushort.MaxValue ||
             !double.IsFinite(vanillaVelocity) || vanillaVelocity <= 0 || vanillaK == 0)
@@ -48,7 +48,10 @@ internal static class ShellBallistics
         // rewrite below hands native penetration only the dense sub-calibre core.
         var carrierDiameter = calibreMm * .001 * (settings.CarrierDiameterFactor ?? settings.DiameterRatio);
         var carrierMass = settings.CarrierMassFraction is {} fraction ? fraction * vanillaMass : mass;
-        var velocityFactor = Math.Clamp(Math.Sqrt(vanillaMass / carrierMass) * settings.VelocityEfficiency * settings.VelocityMultiplier,
+        // A discarding sabot leaves the dart at the muzzle. Native flight
+        // and storage retain their own mass and dimensions.
+        var launchMass=carrierMass+mass*sabotMassPercent/100;
+        var velocityFactor = Math.Clamp(Math.Sqrt(vanillaMass / launchMass) * settings.VelocityEfficiency * settings.VelocityMultiplier,
             1, settings.MaxVelocityFactor);
         var velocity = Math.Min(vanillaVelocity * velocityFactor, settings.MaxVelocity);
         var k = Math.Clamp(Math.Round(vanillaK / Math.Pow(settings.PenetrationQuality, 1 / 1.43)), 1, ushort.MaxValue);

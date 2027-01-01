@@ -1,5 +1,14 @@
 # Changelog
 
+## Cold War Pack v1.6.0
+
+### FEATURE
+- Pick a default **Starting zoom** level on multi-zoom gunner's sights and save it with your blueprint; the scroll wheel still steps through zoom levels as usual in battle.
+
+### BUG FIX
+- Loading older blueprints or component data no longer resets your chosen gunner's sight.
+- The sight's range readout now displays laser readings past 1,000 m when used with the updated Thermal Sight mod.
+
 ## 0.3.0 - 2026-11-16
 
 - New checkbox per sight, "Sight follows gun", in the inspector section "Gun sight" (native `ToggleField`).

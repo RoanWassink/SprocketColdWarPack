@@ -8,7 +8,14 @@ internal static class CombatForensicDrawing
 {
     internal const float Width=1060,BlastHeight=340;
     internal const string TopLabel="STRIKE FACE  →  SHOT LINE  →  BEHIND ARMOUR",BlastTopLabel="EXTERIOR  →  DETONATION  →  INTERIOR",NoLayers="No armour layer data";
-    internal static float Height(ForensicModel m)=>m.IsPureBlast?BlastHeight:CombatForensicGeometry.Height;
+    private const int Columns=4;
+    private const float KeyRow=52;
+    internal static float Height(ForensicModel m)
+    {
+        if(m.IsPureBlast)return BlastHeight;
+        int entries=m.Layers.Sum(l=>(l.Internal?1:0)+(l.Era.Length>0?1:0));
+        return CombatForensicGeometry.Height+KeyRow*((entries+Columns-1)/Columns);
+    }
     /// <summary>Kit hatch angle (degrees, screen y down) of stripes parallel to a plate face at obliquity <paramref name="obliquity"/>, turned by a layer tilt.</summary>
     internal static float FaceHatch(double obliquity,double tilt)=>(float)(90+obliquity+tilt);
     private static string StopLabel(ForensicLayer l)
@@ -22,7 +29,7 @@ internal static class CombatForensicDrawing
         if(m.IsPureBlast&&m.Blast!=null){DrawBlast(d,m,m.Blast);return;}
         var g=CombatForensicGeometry.Build(m,clip);float h=Height(m),y=g.ShotY;
         d.ViewBox(Width,h);d.Poly(new float[]{0,0,Width,0,Width,h,0,h},"#13191f",null,0);
-        d.BeginClip(Width,h);
+        d.BeginClip(Width,CombatForensicGeometry.Height);
         foreach(var band in g.Bands)
         {
             var l=band.Layer;
@@ -52,7 +59,7 @@ internal static class CombatForensicDrawing
         d.Line(18,y,end,y,"#151a20",7);
         d.Arrow(18,y,Math.Max(26,end),y,"#f1c471",2.5f,9);
         string stopText=stop!=null?StopLabel(stop.Layer):"";
-        float stopHalf=stopText.Length*3.15f+5;
+        float stopHalf=Math.Min(Width/2-8,stopText.Length*3.15f+5);
         float stopX=Math.Clamp(end,stopHalf+8,Width-stopHalf-8);
         if(stop!=null)
         {
@@ -70,18 +77,31 @@ internal static class CombatForensicDrawing
         if(first?.Angle is {} theta)
         {
             float x=first.EntryX;double angle=theta*Math.PI/180;
-            d.Line(x,y,x+57,y,"#d6e4ec",1);
-            d.Line(x,y,x+(float)(57*Math.Cos(angle)),y+(float)(57*Math.Sin(angle)),"#79d8e8",1);
-            for(int i=0;i<16;i++)
+            if(theta>0)d.Line(x,y,x+(float)(57*Math.Cos(angle)),y+(float)(57*Math.Sin(angle)),"#79d8e8",1);
+            int steps=(int)Math.Ceiling(theta/5);
+            for(int i=0;i<steps;i++)
             {
-                double a=angle*i/16,b=angle*(i+1)/16;
+                double a=angle*i/steps,b=angle*(i+1)/steps;
                 d.Line(x+(float)(36*Math.Cos(a)),y+(float)(36*Math.Sin(a)),x+(float)(36*Math.Cos(b)),y+(float)(36*Math.Sin(b)),"#d6e4ec",1.3f);
             }
             d.Text(x+66,y+75,$"θ = {CombatForensics.N(theta)}°","#b9e9f2",SectionAnchor.MiddleCenter,"#13191fe8");
         }
         // 0.22.91 (owner review 16-11): the sublayers of a layered module are named in the band ("housing", "core") where they are wide enough; when one is too thin,
         // a legend on the top line names them all, front to back.
-        var moduleLabels=new List<(float X0,float Y0,float X1,float Y1)>();var moduleLegend=new List<(string Text,string Colour)>();
+        var occupied=new List<(float X0,float Y0,float X1,float Y1)>();
+        if(stop!=null)occupied.Add((stopX-stopHalf,y+8,stopX+stopHalf,y+53));
+        else if(m.Outcome=="PENETRATED"&&m.Residual is >0)occupied.Add((residualX-residualHalf,y-36,residualX+residualHalf,y-14));
+        else if(m.Outcome=="RICOCHET")occupied.Add((end+25,y+20,end+105,y+40));
+        if(first?.Angle!=null)occupied.Add((first.EntryX+24,y+64,first.EntryX+108,y+86));
+        string envelope=EnvelopeLabel(m);
+        if(envelope.Length>0&&g.Bands.FirstOrDefault(b=>b.Layer.Number==m.Protection.FirstLayer) is {} entryBand)
+        {
+            float half=envelope.Length*3.15f+5,source=entryBand.EntryX,x=Math.Clamp(source,half+8,Width-half-8),ly=y-74;
+            occupied.Add((x-half,ly-10,x+half,ly+10));
+            d.Line(source,y-14,source,ly+10,"#8fd99c",1);
+            d.Text(x,ly,envelope,"#a7e5b1",SectionAnchor.MiddleCenter,"#13191fed");
+        }
+        var moduleLegend=new List<(string Text,string Colour)>();
         foreach(var band in g.Bands.Where(b=>b.Layer.ModuleLayers is {Count:>0}&&b.Subs.Count>0))
         {
             var parts=band.Layer.ModuleLayers!;var solidSubs=band.Subs.Where(s=>!s.Layer.Air).ToList();bool thin=false;
@@ -91,7 +111,8 @@ internal static class CombatForensicDrawing
                 var s=solidSubs[i];string text=parts[i].Short;float w=text.Length*6.3f+8;
                 if(s.ExitX-s.EntryX<w+4){thin=true;continue;}
                 float cx=(s.EntryX+s.ExitX)/2-(float)((ly-y)*tan);
-                d.Text(cx,ly,text,"#ffffff",SectionAnchor.MiddleCenter,"#13191fcc");moduleLabels.Add((cx-w/2,ly-10,cx+w/2,ly+10));
+                if(cx-w/2<8||cx+w/2>Width-8||Overlaps(occupied,cx-w/2,ly-10,cx+w/2,ly+10)){thin=true;continue;}
+                d.Text(cx,ly,text,"#ffffff",SectionAnchor.MiddleCenter,"#13191fcc");occupied.Add((cx-w/2,ly-10,cx+w/2,ly+10));
             }
             if(thin)
             {
@@ -99,41 +120,43 @@ internal static class CombatForensicDrawing
                 for(int i=0;i<parts.Count;i++)moduleLegend.Add((parts[i].Short==parts[i].Material||parts[i].Material.Length==0?parts[i].Short:$"{parts[i].Short} ({parts[i].Material})",parts[i].Colour));
             }
         }
-        // Numbers stay on the upper visible part of their band; nearby thin bands stagger down along the band.
-        var badges=new List<(float X,float Y,bool Marked)>();
-        foreach(var (l,lx,ly) in CombatForensicGeometry.Badges(g,m))
-        {d.Text(lx,ly,l.Number.ToString(CultureInfo.InvariantCulture),l.GapMm!=null?"#9baab8":"#ffffff",SectionAnchor.MiddleCenter,"#13191fed");badges.Add((lx,ly,g.Bands.FirstOrDefault(b=>ReferenceEquals(b.Layer,l)) is {Polygon.Length:0}&&!g.Drawn(l)));}
-        // Only local reaction callouts. Full material names remain in the absorption list.
-        var labels=new List<(float X,float Y,float Half)>();
-        // 0.22.43: where the projectile perforated the protective envelope (entry into the first internal module), with the residual penetration there.
-        if(EnvelopeLabel(m).Length>0&&g.Bands.FirstOrDefault(b=>b.Layer.Number==m.Protection.FirstLayer) is {} entryBand)
+        // Keep only numbered anchors on the shot. Names, results and ERA events
+        // share a key below the section so their leaders never cross the armour.
+        foreach(var mk in g.Modules)
         {
-            string text=EnvelopeLabel(m);float half=text.Length*3.15f+5;
-            float source=entryBand.EntryX,x=Math.Clamp(source,half+8,Width-half-8),ly=y-62;
-            labels.Add((x,ly,half));
-            d.Line(source,g.Top+4,source,g.Bottom-4,"#8fd99c",1);
-            d.Line(source,y-8,x,ly+10,"#8fd99c",1);
-            d.Text(x,ly,text,"#a7e5b1",SectionAnchor.MiddleCenter,"#13191fed");
+            string colour=StateColour(mk.State);
+            var frame=Box(mk.X0,y-13,mk.X1,y+13);
+            d.Poly(frame,colour+"26",colour,1.4f);
+            d.Region(mk.Layer.Grouped?"layer-"+mk.Layer.Number+"-module":"layer-"+mk.Layer.Number,frame);
+            Badge(mk.Layer,(mk.X0+mk.X1)/2,y-31,colour);
         }
-        foreach(var l in m.Layers.Where(l=>l.Era.Length>0))
+        foreach(var (layer,x,ly) in CombatForensicGeometry.Badges(g,m))
         {
-            string text=$"{l.Number} "+CombatForensicGeometry.EraLabel(l);float half=text.Length*3.15f+5;
-            float source=g.X(l.StartMm+(l.PathMm??0)/2),x=Math.Clamp(source,half+8,Width-half-8),ly=y-34;
-            foreach(float offset in new[]{-34f,34f,-58f,58f,-82f})
-            {ly=y+offset;if(!labels.Any(p=>Math.Abs(p.X-x)<p.Half+half+8&&Math.Abs(p.Y-ly)<20))break;}
-            labels.Add((x,ly,half));d.Line(source,y+(ly<y?-8:8),x,ly+(ly<y?10:-10),"#d9af71",1);
-            d.Text(x,ly,text,"#f5d6a0",SectionAnchor.MiddleCenter,"#13191fed");
+            if(layer.Internal)continue;
+            var band=g.Bands.FirstOrDefault(b=>ReferenceEquals(b.Layer,layer));
+            double angle=(g.Drawn(layer)?g.AngleAt(g.X(layer.StartMm+(layer.PathMm??0)/2)):band?.Angle)??0;
+            Badge(layer,x,ly,layer.Era.Length>0?"#f5d6a0":layer.GapMm!=null?"#9baab8":"#ffffff",(float)Math.Tan(angle*Math.PI/180));
         }
-        // 0.22.72: the internal modules on the shot line, as a dotted frame with an icon above it, "number name" above the icon and the recorded result below.
-        var occupied=labels.Select(p=>(X0:p.X-p.Half,Y0:p.Y-10,X1:p.X+p.Half,Y1:p.Y+10)).ToList();
-        if(stop!=null)occupied.Add((stopX-stopHalf,y+8,stopX+stopHalf,y+53));
-        else if(m.Outcome=="PENETRATED"&&m.Residual is >0)occupied.Add((residualX-90,y-36,residualX+90,y-14));
-        else if(m.Outcome=="RICOCHET")occupied.Add((Math.Min(Width-100,end+65)-30,y+20,Math.Min(Width-100,end+65)+30,y+40));
-        if(first?.Angle!=null)occupied.Add((first.EntryX+30,y+64,first.EntryX+102,y+86));
-        occupied.AddRange(moduleLabels);
-        foreach(var mk in g.Modules)DrawModule(d,mk,y,occupied);
+
+        void Badge(ForensicLayer layer,float cx,float preferred,string colour,float slope=0)
+        {
+            var text=layer.Number.ToString(CultureInfo.InvariantCulture);
+            float half=text.Length*3.15f+5;
+            for(int step=0;step<13;step++)
+            {
+                float ly=preferred+(step%2==0?1:-1)*((step+1)/2)*24;
+                // Follow the same sloped band when moving a number clear of another label.
+                float x=cx+(preferred-ly)*slope;
+                if(x<half+6||x>Width-half-6)continue;
+                if(ly<g.Top+10||ly>g.Bottom-10||Math.Abs(ly-y)<23||Overlaps(occupied,x-half,ly-10,x+half,ly+10))continue;
+                occupied.Add((x-half,ly-10,x+half,ly+10));
+                d.Text(x,ly,text,colour,SectionAnchor.MiddleCenter,"#13191fed");
+                return;
+            }
+        }
         d.EndClip();
-        if(g.Modules.Count>0)Legend(d,h-19);
+        if(g.Modules.Count>0)Legend(d,CombatForensicGeometry.Height-19);
+        DrawKey(d,g,m);
         d.Text(16,17,TopLabel,"#c1c6ca",SectionAnchor.MiddleLeft,"#13191fed");
         // 0.22.91: the legend of the sublayers of a layered module, on the top line after the direction label: a swatch and the name of each, front to back.
         if(moduleLegend.Count>0)
@@ -141,11 +164,12 @@ internal static class CombatForensicDrawing
             float lx=16+TopLabel.Length*6.3f+8+24;
             foreach(var (text,colour) in moduleLegend)
             {
+                if(lx+text.Length*6.3f+26>Width-8)break;
                 if(colour.Length>0){d.Poly(new[]{lx,12f,lx+10,12f,lx+10,22f,lx,22f},colour,"#5a6570",1);lx+=14;}
                 d.Text(lx,17,text,"#c1c6ca",SectionAnchor.MiddleLeft,null);lx+=text.Length*6.3f+12;
             }
         }
-        float bar=g.ScaleBarMm*g.Scale,bx=Width-bar-24,by=h-19;
+        float bar=g.ScaleBarMm*g.Scale,bx=Width-bar-24,by=CombatForensicGeometry.Height-19;
         d.Line(bx,by,bx+bar,by,"#e7edf2",2);d.Line(bx,by-5,bx,by+5,"#e7edf2",1);d.Line(bx+bar,by-5,bx+bar,by+5,"#e7edf2",1);
         d.Text(bx+bar/2,by-13,g.ScaleBarMm+" mm","#e7edf2",SectionAnchor.MiddleCenter,"#13191fed");
         if(m.Layers.Count==0)d.Text(70,y,NoLayers,"#b8ad94",SectionAnchor.MiddleLeft,null);
@@ -352,16 +376,6 @@ internal static class CombatForensicDrawing
     internal static string StateColour(string state)=>state==CombatForensicGeometry.StateSevere?ColourSevere:state==CombatForensicGeometry.StateDamaged?ColourDamaged:ColourNone;
     private static float[] Box(float x0,float y0,float x1,float y1)=>new[]{x0,y0,x1,y0,x1,y1,x0,y1};
     private static float[] Disc(float cx,float cy,float r){var p=new float[28];for(int i=0;i<14;i++){double a=Math.PI*2*i/14;p[2*i]=cx+(float)(r*Math.Cos(a));p[2*i+1]=cy+(float)(r*Math.Sin(a));}return p;}
-    /// <summary>0.22.72: a dotted rectangle (short dashes along each side).</summary>
-    private static void Dotted(ISectionSink d,float x0,float y0,float x1,float y1,string colour,float widthPx)
-    {
-        void Side(float ax,float ay,float bx,float by)
-        {
-            float len=MathF.Sqrt((bx-ax)*(bx-ax)+(by-ay)*(by-ay));if(len<1)return;float ux=(bx-ax)/len,uy=(by-ay)/len;
-            for(float t=0;t<len;t+=7){float e=Math.Min(len,t+4);d.Line(ax+ux*t,ay+uy*t,ax+ux*e,ay+uy*e,colour,widthPx);}
-        }
-        Side(x0,y0,x1,y0);Side(x1,y0,x1,y1);Side(x1,y1,x0,y1);Side(x0,y1,x0,y0);
-    }
     /// <summary>
     /// 0.22.72: a small icon of simple flat shapes for one kind of internal module (crew, gun, ammunition, engine, fuel, transmission, else a neutral block), on a dark chip,
     /// coloured by state. The same shapes feed the panel and the HTML (SVG).
@@ -406,37 +420,39 @@ internal static class CombatForensicDrawing
         }
     }
     private static bool Overlaps(List<(float X0,float Y0,float X1,float Y1)> list,float x0,float y0,float x1,float y1)=>list.Any(r=>x0<r.X1+8&&x1>r.X0-8&&y0<r.Y1+2&&y1>r.Y0-2);
-    private static void DrawModule(ISectionSink d,ForensicModuleMark mk,float y,List<(float X0,float Y0,float X1,float Y1)> occupied)
+    private static void DrawKey(ISectionSink d,ForensicSection section,ForensicModel model)
     {
-        string colour=StateColour(mk.State);float cx=(mk.X0+mk.X1)/2,top=y-13,bottom=y+13;
-        d.Poly(Box(mk.X0,top,mk.X1,bottom),colour+"26",null,0);
-        Dotted(d,mk.X0,top,mk.X1,bottom,colour,1.6f);
-        d.Region(mk.Layer.Grouped?"layer-"+mk.Layer.Number+"-module":"layer-"+mk.Layer.Number,Box(mk.X0,top,mk.X1,bottom));
-        // Above: the icons (one per kind) and the name with its number; the whole stack moves up when it would cover another label.
-        int n=mk.Kinds.Count;float iconsHalf=(n*IconPitch-(IconPitch-IconBox))/2,half=mk.Label.Length*3.15f+5;
-        float nameX=Math.Clamp(cx,half+8,Width-half-8);
-        float iy=0,ny=0;
-        for(int k=0;k<4;k++)
+        const float width=(Width-32)/Columns;
+        int index=0;
+        if(section.Modules.Count==0&&!model.Layers.Any(l=>l.Era.Length>0))return;
+        var modules=section.Modules.ToDictionary(k=>k.Layer.Number);
+        foreach(var layer in model.Layers)
         {
-            iy=y-34-k*40;ny=iy-24;
-            if(!Overlaps(occupied,cx-iconsHalf,iy-IconBox/2,cx+iconsHalf,iy+IconBox/2)&&!Overlaps(occupied,nameX-half,ny-10,nameX+half,ny+10))break;
+            if(layer.Era.Length>0)
+            {
+                var (x,y)=Next();
+                d.Text(x+8,y-10,"Layer "+layer.Number,"#f5d6a0",SectionAnchor.MiddleLeft,null);
+                d.Text(x+8,y+10,CombatForensicGeometry.EraLabel(layer),"#e7edf2",SectionAnchor.MiddleLeft,null);
+            }
+            if(!modules.TryGetValue(layer.Number,out var mk))continue;
+            var (left,mid)=Next();
+            string colour=StateColour(mk.State);
+            int icons=Math.Min(3,mk.Kinds.Count);
+            for(int i=0;i<icons;i++)Icon(d,mk.Kinds[i],left+17+i*IconPitch,mid,colour);
+            float tx=left+8+icons*IconPitch;
+            int limit=(int)((left+width-tx-8-(mk.Mm!=null?72:0))/7);
+            string label=mk.Label.Length<=limit?mk.Label:mk.Label[..(limit-1)]+"…";
+            d.Text(tx,mid-10,label,"#ffffff",SectionAnchor.MiddleLeft,null);
+            d.Text(tx,mid+10,mk.Outcome,colour,SectionAnchor.MiddleLeft,null);
+            if(mk.Mm is {} mm)d.Text(left+width-12,mid-10,CombatForensics.N(mm)+" mm","#e7edf2",SectionAnchor.MiddleRight,null);
         }
-        occupied.Add((cx-iconsHalf,iy-IconBox/2,cx+iconsHalf,iy+IconBox/2));occupied.Add((nameX-half,ny-10,nameX+half,ny+10));
-        d.Line(cx,iy+IconBox/2,cx,top,colour,1);
-        for(int i=0;i<n;i++)Icon(d,mk.Kinds[i],cx-iconsHalf+IconBox/2+i*IconPitch,iy,colour);
-        d.Text(nameX,ny,mk.Label,"#ffffff",SectionAnchor.MiddleCenter,"#13191fed");
-        // Below: the measured length (only when the report has it), then the result.
-        float ty=bottom+14;
-        if(mk.Mm is {} mm){d.Text(cx,ty,CombatForensics.N(mm)+" mm","#e7edf2",SectionAnchor.MiddleCenter,"#13191fed");ty+=20;}
-        float ohalf=mk.Outcome.Length*3.15f+5,ox=Math.Clamp(cx,ohalf+8,Width-ohalf-8),oy=ty;
-        for(int j=0;j<5;j++)
+        (float Left,float Mid) Next()
         {
-            oy=ty+j*22;
-            if(!Overlaps(occupied,ox-ohalf,oy-10,ox+ohalf,oy+10))break;
+            float left=16+index%Columns*width,mid=CombatForensicGeometry.Height+KeyRow*(index/Columns+.5f);
+            index++;
+            d.Poly(Box(left,mid-23,left+width-5,mid+23),"#1c252e",null,0);
+            return (left,mid);
         }
-        occupied.Add((ox-ohalf,oy-10,ox+ohalf,oy+10));
-        if(oy-9>bottom+4)d.Line(cx,bottom,ox,oy-9,colour,1);
-        d.Text(ox,oy,mk.Outcome,colour,SectionAnchor.MiddleCenter,"#13191fed");
     }
     /// <summary>0.22.72: the legend of the three states, shown only when icons are in the picture.</summary>
     private static void Legend(ISectionSink d,float y)
@@ -455,18 +471,20 @@ internal static class CombatForensicDrawing
     /// </summary>
     private static void Fill(ISectionSink d,float[] polygon,IReadOnlyList<ForensicSubBand> subs,string colour,bool heat,double angle)
     {
-        if(subs.Count==0){d.Poly(polygon,colour+"c0","#d0d8df",1);return;}
+        if(heat||subs.Count==0){d.Poly(polygon,colour+"c0","#d0d8df",1);return;}
+        float spacing=subs.Count>16?12:7;
+        double cos=Math.Cos(angle*Math.PI/180);
         foreach(var s in subs)
         {
-            if(heat){d.Poly(s.Polygon,colour+"c0",null,0);continue;}
-            if(s.Layer.Air){d.Poly(s.Polygon,CassettePalette.Hex("air")+"e6",null,0);d.Hatch(s.Polygon,CassettePalette.AirHatchHex+"b0",45,7,1);}
+            bool detail=(s.ExitX-s.EntryX)*cos>=5;
+            if(s.Layer.Air){d.Poly(s.Polygon,CassettePalette.Hex("air")+"e6",null,0);if(detail)d.Hatch(s.Polygon,CassettePalette.AirHatchHex+"b0",45,spacing,1);}
             else
             {
                 d.Poly(s.Polygon,s.Layer.Colour+"ee",null,0);
-                if(s.Layer.TiltDegrees>0)d.Hatch(s.Polygon,CassettePalette.TiltHex,FaceHatch(angle,s.Layer.TiltDegrees),6,1);
+                if(detail&&s.Layer.TiltDegrees>0)d.Hatch(s.Polygon,CassettePalette.TiltHex,FaceHatch(angle,s.Layer.TiltDegrees),spacing,1);
             }
         }
-        for(int i=1;i<subs.Count;i++){var p=subs[i].Polygon;if(p.Length>=8)d.Line(p[0],p[1],p[p.Length-2],p[p.Length-1],heat?"#13191f80":"#13191fcc",.8f);}
+        // Adjacent fills already define the boundaries. Extra strokes obscure thin foils.
         d.Poly(polygon,"#00000000","#d0d8df",1);
     }
     /// <summary>0.22.43: "Envelope perforated · 203.1 mm RHA-eq" at the entry into the first internal module.</summary>

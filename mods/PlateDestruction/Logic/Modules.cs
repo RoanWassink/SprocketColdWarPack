@@ -50,6 +50,8 @@ public static class ModuleDestructionMath
             case "Mantlet":
             case "LayingDrive":
             case "PartDecoupler":
+            // The basket owns the turret hierarchy and may carry Carousel's native ammo pool.
+            case "TurretBasket":
             case "TurretRing":
             case "TrackAssembly":
             case "TrackBelt":
@@ -93,7 +95,6 @@ public static class ModuleDestructionMath
 
             case "CrewSeat":
             case "Radio":
-            case "TurretBasket":
             case "TraverseMotor":
             case "TraverseMotorModelComponent":
                 return ModuleCategory.Interior;

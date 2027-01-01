@@ -218,11 +218,11 @@ internal static class Feat022115SolidBlockWedgeTests
                 }
             }
 
-            // ================= 5. Source invariant: 48 [HarmonyPatch annotations =================
+            // ================= 5. Source invariant: original hooks plus sandbox range =================
             {
                 var csFiles=Directory.EnumerateFiles(root,"*.cs").Concat(Directory.EnumerateFiles(Path.Combine(root,"Material"),"*.cs"));
                 int patchCount=csFiles.Sum(f=>Regex.Matches(File.ReadAllText(f),@"\[HarmonyPatch\b").Count);
-                Check(patchCount==48,$"5 [HarmonyPatch count stays 48 (got {patchCount})");
+                Check(Feat02297SolidColliderTests.ExpectedHooks(root,patchCount),$"5 [HarmonyPatch count stays 48 plus three known sandbox hooks (got {patchCount})");
             }
         }
         finally{CombatCompositeLayers.Configure(null);}

@@ -25,10 +25,12 @@ public readonly struct DentEvent
 {
     public readonly V3 Center,Normal,ShotDir;public readonly double DepthM,RadiusM,ThicknessM,LipRatio,Buckling;
     public readonly PlateSide Side;public readonly DentStyle Style;public readonly uint Seed;
+    public readonly double MaxNormalM;
+    internal BackingSamples? Backing { get; init; }
     public DentEvent(V3 center,V3 normal,double depthM,double radiusM,PlateSide side)
         :this(center,normal,depthM,radiusM,side,DentStyle.Smooth,normal,0,0,0,0){}
-    public DentEvent(V3 center,V3 normal,double depthM,double radiusM,PlateSide side,DentStyle style,V3 shotDir,double thicknessM,double lipRatio,double buckling,uint seed)
-    {Center=center;Normal=normal;DepthM=depthM;RadiusM=radiusM;Side=side;Style=style;ShotDir=shotDir;ThicknessM=thicknessM;LipRatio=lipRatio;Buckling=buckling;Seed=seed;}
+    public DentEvent(V3 center,V3 normal,double depthM,double radiusM,PlateSide side,DentStyle style,V3 shotDir,double thicknessM,double lipRatio,double buckling,uint seed,double maxNormalM=double.PositiveInfinity)
+    {Center=center;Normal=normal;DepthM=depthM;RadiusM=radiusM;Side=side;Style=style;ShotDir=shotDir;ThicknessM=thicknessM;LipRatio=lipRatio;Buckling=buckling;Seed=seed;MaxNormalM=maxNormalM;Backing=null;}
 }
 
 /// <summary>Dent sizes and realistic physical deformation profiles (0.5.0).</summary>
@@ -262,6 +264,15 @@ public sealed class DentField
         Basis=basis;Disp=new V3[basis.Length];side=vertexSide!=null&&vertexSide.Length==basis.Length?vertexSide:null;MaxDepthM=Math.Max(0,maxDepthM);
     }
     public V3 Position(int i)=>VM.Add(Basis[i],Disp[i]);
+    // Independent rim and bore meshes share the plate's local space but not its vertex indices.
+    internal static DentField ForDetail(V3[] vertices,PlateSide side,double maxDepthM,List<DentEvent> history)
+    {
+        var sides=new byte[vertices.Length];
+        Array.Fill(sides,(byte)side);
+        var field=new DentField(vertices,sides,maxDepthM);
+        foreach(var dent in history)field.ApplyRich(dent);
+        return field;
+    }
     public double MaxDisplacement(){double m=0;for(int i=0;i<Disp.Length;i++)m=Math.Max(m,VM.Len(Disp[i]));return m;}
     /// <summary>Applies one dent. Returns the number of vertices that moved. An event with a side only moves vertices of that side (vertex side 0 = unknown: moves).</summary>
     public int Apply(V3 center,V3 normal,double depthM,double radiusM,PlateSide eventSide)
@@ -340,7 +351,7 @@ public sealed class DentField
         List<int>? movedOut)
     {
         var n=VM.Norm(e.Normal,new V3(0,1,0));
-        double reach=DentMath.NormalReach(e.RadiusM);
+        double reach=Math.Min(DentMath.NormalReach(e.RadiusM),e.MaxNormalM);
         OrthonormalBasis(n,out var basisU,out var basisV);
 
         // Tangential shot direction for oblique kinetic craters
@@ -476,6 +487,7 @@ public sealed class DentField
 
             if(VM.Len(delta)<1e-7)continue;
             var nd=VM.Add(getDisp(i),delta);
+            if(e.Backing!=null)nd=e.Backing.LimitInward(bp,getDisp(i),nd);
             double l=VM.Len(nd);if(l>maxDepthM&&l>0)nd=VM.Mul(nd,maxDepthM/l);
             setDisp(i,nd);
             moved++;
@@ -507,7 +519,8 @@ public static class TearCurl
         double thicknessM,
         double maxDepthM,
         uint seed,
-        List<int>? movedOut=null)
+        List<int>? movedOut=null,
+        BackingSamples? backing=null)
     {
         if(newlyBrokenCells.Count==0||!(curlDepthM>0)||!(curlWidthM>0)||sm.SubTriCell==null)return 0;
         int vc=sm.Basis.Count;
@@ -578,6 +591,15 @@ public static class TearCurl
             borderPts=sub;
         }
 
+        // Most vertices are near only a few of the edge segments. Reject distant
+        // segments with a box test before projecting onto the segment.
+        var boxes=new (V3 Min,V3 Max)[borderSegs.Count];
+        for(int i=0;i<borderSegs.Count;i++)
+        {
+            var (a,b)=borderSegs[i];
+            boxes[i]=(new V3(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Min(a.Z,b.Z)),
+                      new V3(Math.Max(a.X,b.X),Math.Max(a.Y,b.Y),Math.Max(a.Z,b.Z)));
+        }
         float w=(float)curlWidthM;
         x0-=w;y0-=w;z0-=w;x1+=w;y1+=w;z1+=w;
         double wSq=curlWidthM*curlWidthM;
@@ -593,7 +615,18 @@ public static class TearCurl
             double bestSq=double.MaxValue;
             if(borderSegs.Count>0)
             {
-                for(int si=0;si<borderSegs.Count;si++){double d2=DistSqToSegment(bp,borderSegs[si].A,borderSegs[si].B);if(d2<bestSq)bestSq=d2;}
+                double range=curlWidthM;
+                for(int si=0;si<borderSegs.Count;si++)
+                {
+                    var (lo,hi)=boxes[si];
+                    if(bp.X+range<lo.X||bp.X-range>hi.X||bp.Y+range<lo.Y||bp.Y-range>hi.Y||bp.Z+range<lo.Z||bp.Z-range>hi.Z)continue;
+                    var (a,b)=borderSegs[si];
+                    double d2=DistSqToSegment(bp,a,b);
+                    if(d2>=bestSq||d2>=wSq)continue;
+                    bestSq=d2;
+                    if(bestSq==0)break;
+                    range=Math.Sqrt(d2);
+                }
             }
             else
             {
@@ -608,6 +641,7 @@ public static class TearCurl
             var delta=VM.Mul(dir,curlDepthM*falloff*wave*thinScale);
             if(VM.Len(delta)<1e-7)continue;
             var nd=VM.Add(sm.Disp[i],delta);
+            if(backing!=null)nd=backing.LimitInward(bp,sm.Disp[i],nd);
             double l=VM.Len(nd);if(l>maxDepthM&&l>0)nd=VM.Mul(nd,maxDepthM/l);
             sm.Disp[i]=nd;
             moved++;
@@ -811,7 +845,9 @@ public static class HolePunch
         IReadOnlySet<int> alreadyBroken,
         uint seed,
         out int remainingSurvivingTris,
-        out int totalSideTris)
+        out int totalSideTris,
+        double maxNormalM=double.PositiveInfinity,
+        BackingSamples? backing=null)
     {
         remainingSurvivingTris=0;totalSideTris=0;
         if(!(holeRadiusM>0)||sm.Basis.Count==0)return 0;
@@ -830,7 +866,8 @@ public static class HolePunch
         var up=Math.Abs(n.Y)<0.9?new V3(0,1,0):new V3(1,0,0);
         var basisU=VM.Norm(VM.Cross(up,n),new V3(1,0,0));
         var basisV=VM.Norm(VM.Cross(n,basisU),new V3(0,0,1));
-        double reach=DentMath.NormalReach(holeRadiusM);
+        double reach=Math.Min(DentMath.NormalReach(holeRadiusM),maxNormalM);
+        double maxRadius=1.38*(backing?.MaxTear(holeRadiusM)??holeRadiusM);
         int punched=0,vc=sm.Basis.Count;
 
         for(int s=0;s<sm.SubTris.Length;s++)
@@ -854,8 +891,10 @@ public static class HolePunch
                 {
                     var wp=VM.Sub(w,VM.Mul(n,dn));
                     double d=VM.Len(wp);
+                    if(d>maxRadius){remainingSurvivingTris++;continue;}
                     double angle=Math.Atan2(VM.Dot(wp,basisV),VM.Dot(wp,basisU));
-                    if(d<=HoleMath.RaggedRadius(holeRadiusM,angle,seed))
+                    double radius=backing?.LocalTear(holeRadiusM,cen)??holeRadiusM;
+                    if(radius>0&&d<=HoleMath.RaggedRadius(radius,angle,seed))
                     {
                         sc[ti]=holeId;
                         punched++;
@@ -928,6 +967,7 @@ public static class HolePunch
                 {
                     var wp=VM.Sub(w,VM.Mul(d,along));
                     double perp=VM.Len(wp);
+                    if(perp>holeRadiusM*1.38){remainingSurvivingTris++;continue;}
                     double rEff=PenetrationHoleMath.RaggedChannelRadius(holeRadiusM,amp,Math.Atan2(VM.Dot(wp,basisV),VM.Dot(wp,basisU)),seed);
                     if(perp<=rEff)
                     {
@@ -1536,11 +1576,14 @@ public static class BlastEffectFilter
 public static class DentQueuePolicy
 {
     public const int MaxQueueSize=48;
+    internal static double FrameBudget(double ms)=>double.IsFinite(ms)?Math.Clamp(ms,0.5,50.0):4.0;
+    internal static bool StartDents(bool pendingAtFrameStart,double impactMs,double budgetMs)
+        =>pendingAtFrameStart||impactMs<FrameBudget(budgetMs);
     public static bool ShouldContinueFrame(int processed,int maxPerFrame,double elapsedMs,double budgetMs)
     {
         if(processed<=0)return true;
         int cap=Math.Clamp(maxPerFrame,1,16);
-        double budget=double.IsFinite(budgetMs)?Math.Clamp(budgetMs,0.5,50.0):4.0;
+        double budget=FrameBudget(budgetMs);
         return processed<cap&&elapsedMs<budget;
     }
 }

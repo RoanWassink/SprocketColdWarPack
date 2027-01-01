@@ -22,8 +22,7 @@ internal static class CombatForensicPanel
         p.OnClose+=()=>{if(ReferenceEquals(panel,p))Clear();};
         var c=p.Columns(0)[0];c.Height(0);var content=c.ScrollView().Fill();
         var head=content.Row(8);head.Chip(model.Outcome,UiKit.Colour(model.Colour)).Width(CombatReportView.ResultChipWidth);
-        head.Label(model.Explanation,TextStyle.Small).Wrap();
-        content.Label(model.Context,TextStyle.Small).Wrap();
+        head.Label(model.IsPureBlast?model.Context:model.ShotLine,TextStyle.Label).Wrap();
         if(model.IsPureBlast&&model.Blast is {} blast)
         {
             var kpis=CombatReportView.BuildBlastKpis(blast);
@@ -73,7 +72,26 @@ internal static class CombatForensicPanel
         else
         {
             bool heat=false;CanvasView? diagram=null;
-            var mode=content.Row(8);mode.Label(ForensicModel.ModeLabel,TextStyle.Small);
+            var last=model.Layers.LastOrDefault(l=>l.Stage!="Precursor");
+            if(model.Initial!=null||model.HasResidualRow||model.Protection.EntryMm!=null)
+            {
+                var readings=content.Row(8);
+                void Reading(string title,double? value,string colour)
+                {
+                    if(value==null)return;
+                    var box=readings.Card().Stripe(()=>colour).Flex().Stack(1);
+                    box.Label(title,TextStyle.Small);
+                    box.Label(CombatForensics.N(value)+" mm",TextStyle.Value).Colour(colour);
+                }
+                Reading("Penetration at impact",model.Initial,"#e9c27a");
+                if(model.Protection.Perforated)
+                    Reading("Entering the "+model.Protection.Compartment,model.Protection.EntryMm,"#fff0cc");
+                if(model.HasResidualRow)
+                    Reading(last==null?"Penetration left":$"Left after layer {last.Number}",model.Residual,model.Colour);
+            }
+            var mode=content.Row(8);
+            mode.Label(model.Headline.Trim(),TextStyle.Small).Wrap();
+            mode.Label("Show how much each layer absorbed",TextStyle.Small);
             mode.Toggle(()=>heat,value=>{heat=value;diagram?.Invalidate();});
             diagram=content.Canvas(CombatForensicDrawing.Height(model),d=>CombatForensicDrawing.Draw(new PainterSink(d),model,heat)).Fps(0);
             content.Label(ForensicModel.GeometryNote,TextStyle.Small).Wrap();
@@ -95,8 +113,7 @@ internal static class CombatForensicPanel
                 foreach(var paid in l.PaidIntervals??Array.Empty<string>())SubRow(content,46,l.Colour,paid);
                 // 0.22.91: the constituents of a layered module (its confirmed intervals), indented, without shares.
                 if(l.ModuleLayers!=null)foreach(var ml in l.ModuleLayers)SubRow(content,46,ml.Colour,ml.Label+" | "+ml.Detail);
-                else foreach(var sub in l.Sublayers??Array.Empty<CompositeSublayer>())
-                    SubRow(content,46,sub.Colour,sub.Label+" | "+CombatForensicGeometry.SubDetail(l,sub),CombatForensicGeometry.IsStopSublayer(l,sub)?"#ffac91":null);
+                else RecipeRows(content,l.Sublayers,l);
                 // 0.22.43: an internal module in the same native group as the plate, indented without a share.
                 if(l.Grouped)SubRow(content,46,CombatEnvelope.Grey,CombatForensics.Capital(l.Module)+" | "+CombatForensicGeometry.ModuleDetail(l));
                 // 0.22.42: the plates of a composite array front to back, indented without shares; under a preset plate its constituents.
@@ -104,7 +121,7 @@ internal static class CombatForensicPanel
                 {
                     var detail2=CombatForensicGeometry.PlateDetail(plate);
                     SubRow(content,46,plate.Colour,plate.Name+(detail2.Length>0?" | "+detail2:""));
-                    foreach(var sub in plate.Sublayers??Array.Empty<CompositeSublayer>())SubRow(content,68,sub.Colour,sub.Label+" | "+CombatForensicGeometry.SubDetail(sub));
+                    RecipeRows(content,plate.Sublayers);
                 }
             }
             if(model.UnattributedMm is {} u&&Math.Abs(u)>.01)
@@ -121,16 +138,17 @@ internal static class CombatForensicPanel
             }
             content.Label(ForensicModel.Footnote,TextStyle.Small).Wrap();
         }
-        // A column with nothing measured to say is left out.
+        // The outcome and measured values are already above the drawing.
+        var details=model.IsPureBlast?model.Findings:model.Findings.Where(t=>t!=model.Explanation);
         if(model.Advice.Count>0)
         {
             var cols=content.Columns(0,0);
-            cols[0].Label(ForensicModel.FindingsTitle,TextStyle.Section);foreach(var t in model.Findings)cols[0].Label("- "+t,TextStyle.Small).Wrap();
+            cols[0].Label(ForensicModel.FindingsTitle,TextStyle.Section);foreach(var t in details)cols[0].Label("- "+t,TextStyle.Small).Wrap();
             cols[1].Label(ForensicModel.AdviceTitle,TextStyle.Section);foreach(var t in model.Advice)cols[1].Label("- "+t,TextStyle.Small).Wrap();
         }
         else
         {
-            content.Label(ForensicModel.FindingsTitle,TextStyle.Section);foreach(var t in model.Findings)content.Label("- "+t,TextStyle.Small).Wrap();
+            content.Label(ForensicModel.FindingsTitle,TextStyle.Section);foreach(var t in details)content.Label("- "+t,TextStyle.Small).Wrap();
         }
         var footer=c.Footer().Row(8);
         var nav=impacts?.Where(x=>x.Forensic!=null).ToArray();
@@ -144,6 +162,21 @@ internal static class CombatForensicPanel
         footer.Spacer();
         footer.Button("Close",()=>p.Close(),ButtonStyle.Quiet);
         if(!p.Open())Clear();
+    }
+    private static void RecipeRows(Container content,IReadOnlyList<CompositeSublayer>? parts,ForensicLayer? layer=null)
+    {
+        if(parts==null)return;
+        if(parts.Count>8)
+        {
+            var stop=layer!=null?CombatForensics.StopSublayer(layer):null;
+            string title=$"{parts.Count} composite layers"+(stop==null?"":" · Arrested in "+stop.Label);
+            content=content.Collapsible(title).Body;
+        }
+        foreach(var sub in parts)
+        {
+            if(layer==null)SubRow(content,68,sub.Colour,sub.Label+" | "+CombatForensicGeometry.SubDetail(sub));
+            else SubRow(content,46,sub.Colour,sub.Label+" | "+CombatForensicGeometry.SubDetail(layer,sub),CombatForensicGeometry.IsStopSublayer(layer,sub)?"#ffac91":null);
+        }
     }
     /// <summary>An indented row without a share: a small swatch and one text (preset constituent, array plate, or a constituent of an array plate).</summary>
     private static void SubRow(Container content,float indent,string colour,string text,string? textColour=null)

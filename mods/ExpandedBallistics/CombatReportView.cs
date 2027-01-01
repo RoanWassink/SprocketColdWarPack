@@ -230,6 +230,7 @@ internal static class CombatReportView
             string contextTail=blast is {IsPureBlastDetonation:true}
                 ?blast.Breached?"blast breach":"exterior blast"
                 :$"{rows.Count} layer{(rows.Count==1?"":"s")}";
+            if(shot.TargetStationMetres is >0)contextTail=$"{shot.TargetStationMetres} m target · "+contextTail;
             view.Summary=(shot.Direction=="Incoming"?"From: "+CombatReportPresentation.Escape(CombatReportTruth.Text(shot.Shooter,"unknown"))+" · ":"")+$"{CombatReportPresentation.Escape(shot.Direction)} · {N(shot.SpeedMps,"0")} m/s · {contextTail}"
                 +(shot.OmittedEvents>0?$" · {shot.OmittedEvents} diagnostics omitted (full list in the saved report)":"");
             list.Add(view);

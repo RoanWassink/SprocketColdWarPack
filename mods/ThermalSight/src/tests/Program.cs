@@ -373,6 +373,20 @@ for (int i = 0; i < refusalNames.Length; i++)
 Check(RangefinderZeroingPolicy.Refusal(true, true, false, true, true, true, true, false, true) == null
     && RangefinderZeroingPolicy.CanUse(true, true, false, true, true, true, true, false, true), "usable zero has no refusal");
 Check(RangefinderZeroingPolicy.Refusal(false, false, true, false, false, false, false, true, false) == "not-ready", "first failure wins");
+foreach(int distance in new[]{101,501,1001,1501,2001,2501,3001,4000})
+{
+    var dial=RangefinderZeroingPolicy.Setting(distance,50,1000)!.Value;
+    var aim=RangefinderZeroingPolicy.CommitAutomatic(null,1,2,3,distance,dial,dial);
+    Check(aim?.Range==distance/10*10&&aim?.DialRange==dial,"automatic distance "+distance);
+    Check(RangefinderZeroingPolicy.IsCurrent(aim,1,2,3,dial)&&!RangefinderZeroingPolicy.IsCurrent(aim,1,2,9,dial),"automatic identity "+distance);
+    Check(RangefinderZeroingPolicy.ManualChanged(aim,1,2,3,dial-10),"manual override "+distance);
+    Check(RangefinderZeroingPolicy.Readout(aim,1,2,(float)dial)==distance/10*10,"show automatic range "+distance);
+    Check(RangefinderZeroingPolicy.Readout(aim,1,9,(float)dial)==dial&&
+        RangefinderZeroingPolicy.Readout(aim,2,2,(float)dial)==dial&&
+        RangefinderZeroingPolicy.Readout(aim,1,2,(float)dial-10)==dial-10,"other sights and manual zero keep their dial");
+}
+Check(RangefinderZeroingPolicy.CommitAutomatic(null,1,2,3,2001,1000,900)==null,"failed native setting");
+Check(RangefinderZeroingPolicy.CommitAutomatic(null,1,2,3,4001,1000,1000)==null,"out of range");
 Check(RangefinderZeroingPolicy.IsCurrent(new(1, 2, 3, 500, 1), 1, 2, 3, 500f)
     && !RangefinderZeroingPolicy.IsCurrent(new(1, 2, 3, 500, 1), 1, 2, 3, 250f), "native read-back must match the retained zero");
 Console.WriteLine($"PASS: {checks} checks including all-unguided mix reload/switch and FCS refusal reasons.");

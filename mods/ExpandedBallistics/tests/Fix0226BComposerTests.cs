@@ -57,11 +57,13 @@ internal static class Fix0226BComposerTests
     }
 
     // ---- the pure kit rasteriser behind the same drawing interface the panel uses (mirrors kit Painter's maths) ----
-    private sealed class RasterSink:ISectionSink
+    internal sealed class RasterSink:ISectionSink
     {
         private readonly Raster r=new();private readonly float px;private Affine tf;
         private readonly Stack<(Affine Tf,(int,int,int,int) Clip)> stack=new();
         internal int Shapes,Texts,Regions;
+        internal ReadOnlySpan<uint> Pixels=>r.Pixels.AsSpan(0,r.Width*r.Height);
+        internal List<(float X,float Y,string Text,string Colour,SectionAnchor Anchor)>? Labels;
         internal RasterSink(float width,float height,float pxPerUnit)
         {
             px=pxPerUnit;r.Resize(Math.Clamp((int)MathF.Ceiling(width*px),1,4096),Math.Clamp((int)MathF.Ceiling(height*px),1,4096));r.Clear(0);tf=Affine.Scale(px,px);
@@ -97,7 +99,7 @@ internal static class Fix0226BComposerTests
         public void Arrow(float x0,float y0,float x1,float y1,string colour,float widthPx,float headPx)
         {Shapes++;var (a,b)=tf.Apply(x0,y0);var (c,d)=tf.Apply(x1,y1);r.Arrow(a,b,c,d,W(widthPx),headPx*px,U(colour));}
         public void Region(string id,float[] xy){Regions++;}
-        public void Text(float x,float y,string text,string colour,SectionAnchor anchor,string? background){Texts++;}
+        public void Text(float x,float y,string text,string colour,SectionAnchor anchor,string? background){Texts++;Labels?.Add((x,y,text,colour,anchor));}
     }
 
     private static int Render(CassetteComposerModel m,float width,float height,float px)

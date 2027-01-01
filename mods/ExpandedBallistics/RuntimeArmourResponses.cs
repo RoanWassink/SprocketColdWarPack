@@ -18,6 +18,8 @@ internal static class RuntimeArmourResponses
     {
         internal readonly ArmourShotState State=new();
         internal readonly EraCells Preview=new();
+        internal RodImpact? Rod;
+        internal (short Index,double ThicknessMm)? HeshPlate;
         internal (string Material,double Thickness,double Angle,Vector3 Exit,ArmourHitKey Key)? Pending;
         internal Vector3? SteelExit;
         internal bool PlacedHit;
@@ -32,6 +34,7 @@ internal static class RuntimeArmourResponses
         // and the calibre trigger. Never re-evaluated per block.
         internal string Threat="fragment";internal double CalibreMm;internal bool EraTrigger;
         internal bool Hesh;internal double HeshAngle=double.NaN; // 0.22.78 HESH
+        internal double? HeshThickness;
         internal bool He,HeArmour;internal double HePathMm=double.NaN,HeRha=double.NaN;internal string? HeHit; // 0.22.86 HE
         internal double HeNextMm=double.PositiveInfinity; // 0.22.89: distance from the exit of the perforated block to the next armour of this vehicle (skirt rule)
     }
@@ -143,30 +146,47 @@ internal static class RuntimeArmourResponses
         if(__instance.VehicleRoot is {} root&&spawns.TryGetValue(root.Pointer,out var spawn))
         {combat.RemoveElement(spawn,__instance.VUID.Value);placedState.RemoveElement(spawn,__instance.VUID.Value);}
     }
-    private static Plate? PlacedModel(PenetrationSimulation sim,int entity,bool live)
+    // A simulator sample can visit many blocks. Index its exact bound owner once,
+    // keeping duplicate VUIDs ambiguous and never sharing components across samples.
+    private sealed record PreviewIndex(IntPtr Reader,int Count,Dictionary<int,VehicleComponent?> Components);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShellImpactContext,PreviewIndex> previews=new();
+    private static VehicleComponent? PreviewComponent(ShellImpactContext context,int entity)
     {
+        var reader=RuntimeArmourSimulator.CurrentOwner?.ObjectReader;
+        if(context.LiveImpact||reader==null)return null;
+        int count=reader.Count;
+        if(!previews.TryGetValue(context,out var index)||index.Reader!=reader.Pointer||index.Count!=count)
+        {
+            var items=reader.Items;if(items==null)return null;
+            var map=new Dictionary<int,VehicleComponent?>(count);
+            for(int i=0;i<count;i++)
+            {
+                if(items[i]?.behaviours is not {} components)continue;
+                for(int j=0;j<components.Length;j++)
+                {
+                    var component=components[j];
+                    if(component==null)continue;
+                    int id=component.VUID.Value;
+                    if(!map.TryAdd(id,component)&&map[id]?.Pointer!=component.Pointer)map[id]=null;
+                }
+            }
+            index=new(reader.Pointer,count,map);
+            previews.Remove(context);
+            previews.Add(context,index);
+        }
+        var found=index.Components.GetValueOrDefault(entity);
+        return found?.VUID.Value==entity?found:null;
+    }
+    private static Plate? PlacedModel(PenetrationSimulation sim,int entity,ShellImpactContext context)
+    {
+        var live=context.LiveImpact;
         VehicleObjectModel? model=null;
         if(live)
         {
             var health=sim.damageApplier?.TryCast<VehicleHealthRegister>();
             if(health?.objectReader is {} reader&&reader.TryGet<VehicleObjectModel>(new VUID(entity),out var target))model=target;
         }
-        else
-        {
-            var reader=RuntimeArmourSimulator.CurrentOwner?.ObjectReader;
-            var items=reader?.Items;
-            if(items!=null)for(var i=0;i<reader!.Count;i++)
-            {
-                var item=items[i];if(item?.behaviours is not {} components)continue;
-                for(var j=0;j<components.Length;j++)
-                {
-                    var candidate=components[j]?.TryCast<VehicleObjectModel>();
-                    if(candidate==null||candidate.VUID.Value!=entity||!bindings.TryGetCassette(candidate.ComponentID,out _))continue;
-                    if(model!=null&&model.Pointer!=candidate.Pointer)return null;
-                    model=candidate;
-                }
-            }
-        }
+        else model=PreviewComponent(context,entity)?.TryCast<VehicleObjectModel>();
         if(model==null||model.VUID.Value!=entity||!bindings.TryGetCassette(model.ComponentID,out var binding)||model.VehicleRoot is not {} root)return null;
         if(!spawns.TryGetValue(root.Pointer,out var spawn))spawns[root.Pointer]=spawn=++generation;
         if(placedDiagnostics++<24)if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo($"[Placed ERA identity] live={live} objectInfoID={entity} modelVUID={model.VUID.Value} component={model.ComponentID} root={root.Pointer} spawn={spawn}; exact target-local model resolved.");
@@ -180,20 +200,7 @@ internal static class RuntimeArmourResponses
             var health=sim.damageApplier?.TryCast<VehicleHealthRegister>();
             if(health?.objectReader is {} reader&&reader.TryGet<VehicleObjectModel>(new VUID(entity),out var found))exact=found;
         }
-        else
-        {
-            var reader=RuntimeArmourSimulator.CurrentOwner?.ObjectReader;var items=reader?.Items;
-            if(items!=null)for(int i=0;i<reader!.Count;i++)
-            {
-                var components=items[i]?.behaviours;if(components==null)continue;
-                for(int j=0;j<components.Length;j++)
-                {
-                    var found=components[j]?.TryCast<VehicleObjectModel>();
-                    if(found?.VUID.Value!=entity||found.ComponentID!=CompositeModule.ComponentId)continue;
-                    if(exact!=null&&exact.Pointer!=found.Pointer)return null;exact=found;
-                }
-            }
-        }
+        else exact=PreviewComponent(context,entity)?.TryCast<VehicleObjectModel>();
         return exact?.VUID.Value==entity&&exact.ComponentID==CompositeModule.ComponentId?exact:null;
     }
     internal static bool TryResolvePlate(ShellImpactContext context,PenetrationSimulation sim,int entity,
@@ -206,21 +213,7 @@ internal static class RuntimeArmourResponses
             var health=sim.damageApplier?.TryCast<VehicleHealthRegister>();
             if(health?.objectReader is {} reader&&reader.TryGet<PlateStructure>(new VUID(entity),out var found))exact=found;
         }
-        else
-        {
-            var reader=RuntimeArmourSimulator.CurrentOwner?.ObjectReader;var items=reader?.Items;
-            if(items!=null)for(int i=0;i<reader!.Count;i++)
-            {
-                var components=items[i]?.behaviours;if(components==null)continue;
-                for(int j=0;j<components.Length;j++)
-                {
-                    var found=components[j]?.TryCast<PlateStructure>();
-                    if(found?.VUID.Value!=entity)continue;
-                    if(exact!=null&&exact.Pointer!=found.Pointer)return false;
-                    exact=found;
-                }
-            }
-        }
+        else exact=PreviewComponent(context,entity)?.TryCast<PlateStructure>();
         if(exact==null||exact.VUID.Value!=entity||exact.VehicleRoot is not {} root)return false;
         rootPointer=root.Pointer;if(!spawns.TryGetValue(rootPointer,out spawn))spawns[rootPointer]=spawn=++generation;
         component=exact;return true;
@@ -240,6 +233,29 @@ internal static class RuntimeArmourResponses
         var fragment=sim.fragments[index];
         var tags=NativeMaterialReactions.Threats(context,(fragment.flags&FragmentFlag.OriginalPenetrator)!=0);
         active.Threat=ArmourResponseModel.EraThreat(tags);
+        // Freeze the incoming state once per simulation. Child fragments carry
+        // the residual budget natively, even when a plate has many pieces.
+        if(shot.Rod==null&&ProtectionFactorTable.ThreatOf(tags)==ProtectionThreat.LongRod)
+        {
+            shot.Rod=default(RodImpact);
+            if(RuntimeGroupedProtection.ProjectileDependentComposites&&context.Geometry is {Valid:true})
+            {
+                try
+                {
+                    if(fragment.projectileProfileIndex>=0&&fragment.projectileProfileIndex<sim.projectileProfiles.Length)
+                    {
+                        var k=sim.projectileProfiles[fragment.projectileProfileIndex].penetratorConstant;
+                        if(k>0)shot.Rod=RodImpact.Capture(fragment.mass,fragment.diameter,fragment.speed,fragment.GetBasePenetration(k)*1000d);
+                        if(context.LiveImpact&&ReleaseDiagnostics.Enabled&&shot.Rod is {Valid:true} rod)
+                            Plugin.ModLog.LogInfo(FormattableString.Invariant($"[Protection] {context.ProfileId} composite input {fragment.diameter*1000:0.##} mm, {fragment.mass:0.###} kg, {fragment.speed:0.#} m/s, {rod.PenetrationMm:0.#} mm RHA-eq."));
+                    }
+                }
+                catch(Exception ex)
+                {
+                    if(warnings.Add("rod-input"))Plugin.ModLog.LogWarning("[Protection] Using reference dart. "+ex.Message);
+                }
+            }
+        }
         // Mod profiles use the gun bore; a native full-bore round keeps the
         // fragment diameter that the game itself reports.
         active.CalibreMm=context.Profile!=null&&context.GunDiameter>0
@@ -317,16 +333,17 @@ internal static class RuntimeArmourResponses
     {
         var scope=active;var impact=RuntimeSpall.Impact;
         // 0.22.78 HESH begin
-        if(scope is {Hesh:true}&&__result.Valid&&__result.MaterialIndex>=0&&RuntimeSpall.Hesh.SurfaceDetonation)HeshAngle(scope,__result,__0,__1);
+        if(scope is {Hesh:true}&&__result.Valid&&__result.MaterialIndex>=0)HeshAngle(scope,__result,__0,__1);
         // 0.22.78 HESH end
         // 0.22.86 HE begin
         if(scope is {He:true}&&__result.Valid&&__result.MaterialIndex>=0)HeBlock(scope,__result,__0,__1,__5);
         // 0.22.86 HE end
         if(scope!=null&&impact!=null&&__result.Valid)
         {
-            try{ReachedBlock?.Invoke(new(scope.Sim,scope.Index,scope.Structure,__result,__0,__1,impact,__5));}
+            try{ReachedBlock?.Invoke(new(scope.Sim,scope.Index,scope.Structure,__result,__0,__1,impact,__5,scope.Shot.Rod.GetValueOrDefault()));}
             catch(Exception ex){if(warnings.Count<32&&warnings.Add("material:"+ex.Message))Plugin.ModLog.LogWarning("[Material reaction] Reached block unavailable: "+ex.Message);}
         }
+        if(scope is {Absorbed:true})return;
         try{Apply(__result,__0,__1);}catch(Exception ex){if(warnings.Count<32&&warnings.Add(ex.Message))Plugin.ModLog.LogWarning("[Armour response] Hit skipped: "+ex.Message);}
         try{if(scope!=null&&impact!=null)ReportHousingPath(scope,impact,__result,__0,__1);}
         catch(Exception ex){if(warnings.Count<32&&warnings.Add("housing:"+ex.Message))Plugin.ModLog.LogWarning("[Armour response] Housing observation unavailable: "+ex.Message);}
@@ -357,11 +374,7 @@ internal static class RuntimeArmourResponses
                 var reader=sim.damageApplier?.TryCast<VehicleHealthRegister>()?.objectReader;
                 return reader!=null&&reader.TryGet<VehicleComponent>(new VUID(entity),out var found)&&found?.VUID.Value==entity?found:null;
             }
-            var preview=RuntimeArmourSimulator.CurrentOwner?.ObjectReader;var items=preview?.Items;VehicleComponent? exact=null;
-            if(items!=null)for(int i=0;i<preview!.Count;i++)
-                if(items[i]?.behaviours is {} components)foreach(var component in components)
-                    if(component?.VUID.Value==entity){if(exact!=null&&exact.Pointer!=component.Pointer)return null;exact=component;}
-            return exact;
+            return PreviewComponent(context,entity);
         }
         var entryEntity=sim.objects[first.objectIndex].ID;
         if(Resolve(entryEntity) is not {} entryComponent||!bindings.TryGetMount(entryComponent.ComponentID,out _))return;
@@ -387,15 +400,16 @@ internal static class RuntimeArmourResponses
         var first=hits[declaredEntry>=0?declaredEntry:entry];var last=hits[exit];var sim=scope.Sim;
         // Only the block's actual native entry is proven reached here. Internal
         // candidate intersections are geometric, not proof the shot reaches them.
-        if(first.objectIndex>=0&&first.objectIndex<sim.objects.Length&&
-            TryResolvePlate(context,sim,sim.objects[first.objectIndex].ID,out var entryComponent,out _,out _)&&
-            entryComponent.TryCast<PlateStructure>() is {} entryPlate&&
-            config.ForMaterial(entryPlate.armourTechID) is {Kind:"lightEra" or "heavyEra"})
-            declaredEntry=entry;
         if(first.objectIndex<0||first.objectIndex>=sim.objects.Length)return;
         var diagnosticEntity=sim.objects[first.objectIndex].ID;
-        Plate? diagnosticModel=null;
-        try{diagnosticModel=PlacedModel(sim,diagnosticEntity,context.LiveImpact);}catch{ /* Probe failures must not suppress native/old-plate processing. */ }
+        Plate? plate=null;
+        if(TryResolvePlate(context,sim,diagnosticEntity,out var entryComponent,out var entrySpawn,out var entryRoot)&&
+            entryComponent.TryCast<PlateStructure>() is {} entryPlate)
+        {
+            plate=new(entryPlate,entrySpawn,entryRoot);
+            if(config.ForMaterial(entryPlate.armourTechID) is {Kind:"lightEra" or "heavyEra"})declaredEntry=entry;
+        }
+        Plate? diagnosticModel=plate==null?PlacedModel(sim,diagnosticEntity,context):null;
         void Trace(ref PlacedEraTraceHandler reason){if(diagnosticModel!=null&&reason.Building){reason.Prepend($"id={diagnosticEntity} live={context.LiveImpact} ");PlacedTrace(ref reason);}else reason.Discard();}
         if(diagnosticModel!=null)
         {
@@ -438,51 +452,8 @@ internal static class RuntimeArmourResponses
                 {if(ReleaseDiagnostics.Enabled)Trace($"reject=mixed-span object={hit.objectIndex}");return;}
             }
         }
-        var entity=sim.objects[first.objectIndex].ID;
-        Plate? plate=null;
-        if(!context.LiveImpact)
-        {
-            if(plate==null)
-            {
-            // Resolve against the currently bound editor owner, not a global ID cache.
-            var owner=RuntimeArmourSimulator.CurrentOwner;
-            var items=owner?.ObjectReader?.Items;
-            PlateStructure? exact=null;
-            if(items!=null)for(var i=0;i<owner!.ObjectReader.Count;i++)
-            {
-                var item=items[i];if(item?.behaviours is not {} components)continue;
-                for(var b=0;b<components.Length;b++)
-                {
-                    var candidate=components[b]?.TryCast<PlateStructure>();
-                    // ObjectInfo.ID is StructureContext.ObjectID, passed from the
-                    // component VUID, not the container EntityID (native1e7991d,
-                    // 1ff7eff,1d77cf9). Search exact bound-owner components only.
-                    if(candidate==null||candidate.VUID.Value!=entity)continue;
-                    if(exact!=null&&exact.Pointer!=candidate.Pointer){return;}
-                    exact=candidate;
-                }
-            }
-            if(exact!=null&&exact.VehicleRoot is {} root)
-            {
-                if(!spawns.TryGetValue(root.Pointer,out var spawn))spawns[root.Pointer]=spawn=++generation;
-                plate=new(exact,spawn,root.Pointer);
-                
-            }
-            }
-        }
-        else
-        {
-            // Native combat damage is applied through VehicleHealthRegister's
-            // target-local VUID reader; never search a global EntityID registry.
-            var health=sim.damageApplier?.TryCast<VehicleHealthRegister>();
-            if(health?.objectReader is {} reader&&reader.TryGet<PlateStructure>(new VUID(entity),out var target)&&target!=null&&target.VUID.Value==entity&&target.VehicleRoot is {} root)
-            {
-                if(!spawns.TryGetValue(root.Pointer,out var spawn))spawns[root.Pointer]=spawn=++generation;
-                plate=new(target,spawn,root.Pointer);
-                
-            }
-        }
-        if(plate==null)plate=diagnosticModel??PlacedModel(sim,entity,context.LiveImpact);
+        var entity=diagnosticEntity;
+        plate??=diagnosticModel;
         if(plate==null){return;}
         var component=plate.Component;var material=plate.Placed?plate.Binding!.MaterialId:component.TryCast<PlateStructure>()!.armourTechID;
         void RejectEra(string reason)
@@ -744,8 +715,21 @@ internal static class RuntimeArmourResponses
         catch(Exception ex){Plugin.ModLog.LogWarning("[Chemical HESH] Diagnostic line unavailable: "+ex.Message);}
     }
     // The angle from the normal of the solid block this call reaches, the same acos(|direction . normal(entry)|) the native ricochet rule uses.
+    internal static double? ScabThickness(PenetrationSimulation sim,int index)
+    {
+        if(active is not {Hesh:true} scope||scope.Sim.Pointer!=sim.Pointer||index<0||index>=sim.FragmentCount)return null;
+        // 0.2.57.2 can emit the burst at the start of the next native call.
+        // Only inherit a measured plate from this continuation's direct parent.
+        int parent=sim.fragments[index].parentIndex;
+        if(scope.Index!=index&&parent!=scope.Index)return null;
+        if(scope.HeshThickness is >0)return scope.HeshThickness;
+        return scope.Index==index&&scope.Shot.HeshPlate is {} plate&&plate.Index==parent&&
+            parent>=0&&parent<index&&(sim.fragments[parent].flags&FragmentFlag.Penetrated)!=0
+            ?plate.ThicknessMm:null;
+    }
     private static void HeshAngle(Scope scope,MaterialBlock block,Il2CppStructArray<StructureIntersection> hits,int count)
     {
+        scope.HeshThickness=null;
         try
         {
             var entry=block.EnterIntersectionIndex;
@@ -753,12 +737,17 @@ internal static class RuntimeArmourResponses
             var first=hits[entry];var normal=scope.Structure.GetIntersectionNormal(ref first).normalized;
             var direction=scope.Sim.fragments[scope.Index].direction.normalized;var dot=Vector3.Dot(direction,normal);
             scope.HeshAngle=float.IsFinite(dot)&&normal.sqrMagnitude>.5f&&direction.sqrMagnitude>.5f?Math.Acos(Math.Clamp(Math.Abs((double)dot),0,1))*180/Math.PI:double.NaN;
+            int exit=block.ExitIntersectionIndex;
+            if(scope.Hesh&&double.IsFinite(scope.HeshAngle)&&exit>=0&&exit<count&&exit<hits.Length)
+                scope.HeshThickness=(hits[exit].distance-first.distance)*1000d*Math.Min(1,Math.Abs(dot));
         }
         catch(Exception ex){scope.HeshAngle=double.NaN;if(!heshWarned){heshWarned=true;Plugin.ModLog.LogWarning("[HESH] Surface detonation unavailable; the native outcome is kept: "+ex.Message);}}
     }
     // After the native call: a HESH ricochet below the limit becomes a stop where it struck (no child flies on). Every other outcome stays native.
     private static void HeshSurface(Scope scope)
     {
+        if(scope.HeshThickness is >0 and <double.PositiveInfinity)
+            scope.Shot.HeshPlate=(scope.Index,scope.HeshThickness.Value);
         var rules=RuntimeSpall.Hesh;
         if(!rules.SurfaceDetonation)return;
         try

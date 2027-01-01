@@ -42,6 +42,7 @@ public sealed partial class Runtime
         internal bool Destroyed;
         internal bool HasCollider;
         internal int Priority;
+        internal List<Renderer>? BoundsRenderers;
     }
 
     private sealed class TurretUnit
@@ -279,6 +280,9 @@ public sealed partial class Runtime
         double basePt=p.PowertrainStrength.Value;
         double baseExt=p.LoosePartStrength.Value;
 
+        // A vehicle object can present its model before the basket behaviour.
+        // Exclude the owner as a unit, never child objects mounted on the turret.
+        var basketOwners=new HashSet<IntPtr>();
         var byObj=new Dictionary<IntPtr,TankModule>();
         for(int i=0;i<rawComps.Count;i++)
         {
@@ -289,6 +293,12 @@ public sealed partial class Runtime
             if(go==null||go==vgo)continue;
 
             string tn=ClassName(comp);
+            if(tn=="TurretBasket")
+            {
+                basketOwners.Add(go.Pointer);
+                try{if(comp.vehicleObject is {} basket)basketOwners.Add(basket.Pointer);}catch{}
+                continue;
+            }
             string cid="",gname="";
             try{cid=comp.ComponentID??"";gname=go.name??"";}catch{}
             var cat=ModuleDestructionMath.ClassifyComponent(tn,cid,gname,incOptics);
@@ -303,6 +313,7 @@ public sealed partial class Runtime
             try{objKey=comp.vehicleObject?.Pointer??go.Pointer;}catch{objKey=go.Pointer;}
             if(objKey==IntPtr.Zero)objKey=comp.Pointer;
 
+            if(basketOwners.Contains(objKey)||basketOwners.Contains(go.Pointer))continue;
             int prio=ComponentPriority(tn,cat);
             if(byObj.TryGetValue(objKey,out var existing))
             {
@@ -339,6 +350,7 @@ public sealed partial class Runtime
                     {
                         var sb=vo.behaviours[bi];
                         if(sb==null||sb.WasCollected)continue;
+                        if(ClassName(sb)=="TurretBasket"){basketOwners.Add(objKey);break;}
                         int sv=SafeVuid(sb);
                         if(sv!=0&&!mod.AllVuids.Contains(sv))mod.AllVuids.Add(sv);
                         var vom=sb.TryCast<VehicleObjectModel>();
@@ -359,8 +371,10 @@ public sealed partial class Runtime
         }
 
         var plateOwn=BuildPlateOwnSet(t);
-        foreach(var mod in byObj.Values)
+        foreach(var pair in byObj)
         {
+            var mod=pair.Value;
+            if(basketOwners.Contains(pair.Key)||basketOwners.Contains(mod.Comp.gameObject.Pointer))continue;
             double sizeM=EstimateModuleSizeM(mod,t.V,plateOwn,out var centerW);
             double maxSize=mod.Category==ModuleCategory.Exterior?LoosePartMath.MaxPartSizeM:6.5;
             if(sizeM<0.02||sizeM>maxSize)continue;
@@ -573,7 +587,9 @@ public sealed partial class Runtime
         if(m.Comp==null||m.Comp.WasCollected)return false;
 
         Bounds b=default;bool have=false;
-        var rends=CollectModuleRenderers(m.Comp,v,plateOwn);
+        // Cache membership during discovery. Bounds and visibility remain live as
+        // the vehicle moves. Destruction still collects fresh replacement renderers.
+        var rends=m.BoundsRenderers??=CollectModuleRenderers(m.Comp,v,plateOwn);
         for(int i=0;i<rends.Count;i++)
         {
             var r=rends[i];
@@ -1030,7 +1046,7 @@ public sealed partial class Runtime
                     {
                         var x=toDestroy[i];
                         if(x.Mod.Destroyed)continue;
-                        DestroyTankModule(t,x.Mod,ModuleDetachCause.DirectBlast,e.Pos,hasBlast:true,x.Ratio,$"HE cal={cal:0}mm d={x.Dist:0.00}m ({x.Mod.Damage:0.0}/{x.Mod.Strength:0.0})",ref burstFx);
+                        DestroyTankModule(t,x.Mod,ModuleDetachCause.DirectBlast,e.Pos,hasBlast:true,x.Ratio,$"HE cal={cal:0}mm d={x.Dist:0.00}m ({x.Mod.Damage:0.0}/{x.Mod.Strength:0.0})",ref burstFx,hasImpactEffect:isAphe||kind=="hesh");
                     }
                 }
             }
@@ -1102,7 +1118,7 @@ public sealed partial class Runtime
         }
     }
 
-    private void DestroyTankModule(Tracked t,TankModule mod,ModuleDetachCause cause,Vector3 blastPos,bool hasBlast,double ratio,string note,ref int burstFx)
+    private void DestroyTankModule(Tracked t,TankModule mod,ModuleDetachCause cause,Vector3 blastPos,bool hasBlast,double ratio,string note,ref int burstFx,bool hasImpactEffect=false)
     {
         if(mod.Destroyed||mod.Comp==null||mod.Comp.WasCollected)return;
         mod.Destroyed=true;
@@ -1258,8 +1274,7 @@ public sealed partial class Runtime
                 foreach(var tr in mgo.GetComponentsInChildren<Transform>(true))
                 {
                     if(tr==null||tr.gameObject==mgo||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
-                    tr.gameObject.SetActive(false);
-                    hiddenDecals.Add(tr.gameObject);
+                    RetireImpactMark(tr);
                 }
             }
         }catch{}
@@ -1422,7 +1437,9 @@ public sealed partial class Runtime
             }
         }catch{}
 
-        if(p.EnableEffects.Value&&burstFx<2&&(mod.Category is ModuleCategory.Ammo or ModuleCategory.Fuel or ModuleCategory.Powertrain))
+        // APHE and HESH already played a blast. Keep damage, debris and real
+        // ammunition ignition above, without a second synthetic dirt burst.
+        if(!hasImpactEffect&&p.EnableEffects.Value&&burstFx<2&&(mod.Category is ModuleCategory.Ammo or ModuleCategory.Fuel or ModuleCategory.Powertrain))
         {
             burstFx++;
             Vector3 dir=hasBlast?(centreW-blastPos):Vector3.up;
@@ -1454,6 +1471,7 @@ public sealed partial class Runtime
                 int ov=0;
                 try{ov=owner.VUID.Value;}catch{}
                 if((compPtr==IntPtr.Zero||owner.Pointer!=compPtr)&&(ov==0||!vuidSet.Contains(ov)))continue;
+                if(ClassName(owner)=="TurretBasket")continue;
                 var pool=entry.HealthPool?.TryCast<HealthPool>();
                 if(pool==null||!pool.Alive)continue;
                 var durable=pool.TryCast<IDurable>();

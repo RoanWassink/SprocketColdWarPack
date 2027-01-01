@@ -132,11 +132,12 @@ internal sealed class BlastWaveRenderer
     internal void UpdateFrame(float now, Camera? camera)
     {
         if (disposed || !root.activeSelf) return;
-        if (camera == null) { root.SetActive(false); return; }
+        if (camera == null) return;
         var cam = camera.transform.position;
         var camRight = camera.transform.right;
         var camUp = camera.transform.up;
         var live = 0;
+        bool pending = false;
 
         for (var i = 0; i < pool.Length; i++)
         {
@@ -144,7 +145,7 @@ internal sealed class BlastWaveRenderer
             if (w.Life <= 0f) continue;
             var age = now - w.Born;
             if (!float.IsFinite(age) || age >= w.Life) { w.Life = 0f; continue; }
-            if (age < 0f) continue;
+            if (age <= 0f) { pending = true; continue; }
             if (!BlastWaveMath.Evaluate(w, now, out var radius, out var alpha)) continue;
 
             var centre = U(w.Origin);
@@ -189,7 +190,7 @@ internal sealed class BlastWaveRenderer
                 mesh.colors = cols;
                 prevLive = 0;
             }
-            root.SetActive(false);
+            root.SetActive(pending);
             return;
         }
 

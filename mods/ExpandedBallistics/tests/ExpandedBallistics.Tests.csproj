@@ -1,4 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><Compile Include="../PayloadPreview.cs" Link="PayloadPreview.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../DartLight.cs" Link="DartLight.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../DartTestDrawing.cs" Link="DartTestDrawing.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../ConstructionPreview.cs" Link="ConstructionPreview.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../DartPerformance.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../SandboxRange.cs" /></ItemGroup>
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><DefineConstants>$(DefineConstants);EB_PURE_SOLID_MARK</DefineConstants></PropertyGroup>
   <ItemGroup><Compile Include="..\AmmoLoadoutRules.cs" Link="AmmoLoadoutRules.cs"/><Compile Include="..\ShellBallistics.cs" Link="ShellBallistics.cs"/><Compile Include="..\ShellProfiles.cs" Link="ShellProfiles.cs"/><Compile Include="..\ShellConfigMigration.cs" Link="ShellConfigMigration.cs"/><Compile Include="..\SpallBalance.cs" Link="SpallBalance.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\ShellBalance.cs" Link="ShellBalance.cs"/><Compile Include="..\ApheRules.cs" Link="ApheRules.cs"/><Compile Include="..\ShellPayload.cs" Link="ShellPayload.cs"/><Compile Include="..\PlateDeflection.cs" Link="PlateDeflection.cs"/></ItemGroup>

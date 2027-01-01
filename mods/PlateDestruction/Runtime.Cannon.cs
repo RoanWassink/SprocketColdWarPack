@@ -13,8 +13,7 @@ using UnityEngine.Rendering;
 using Object=UnityEngine.Object;
 namespace PlateDestructionP0;
 
-// 1.0.10: Whole-cannon assembly (barrel segments + breech + mantlet + laying drive) detachment
-// and collapse when supporting turret/hull armour is blown away or blasted directly by heavy HE.
+// Mount loss drops the assembly. A severe barrel hit can only break the barrel.
 public sealed partial class Runtime
 {
     private sealed class CannonAssembly
@@ -35,7 +34,7 @@ public sealed partial class Runtime
         internal int SupportPlateVuid;
         internal PlateEntry? SupportPlate;
         internal double MountRadiusM=0.22;
-        internal double Damage;
+        internal readonly HashSet<IntPtr> SeveredRenderers=new();
         internal bool Detached;
     }
 
@@ -331,17 +330,6 @@ public sealed partial class Runtime
                     }
                 }catch{}
             }
-            if(supportPe==null&&TryCannonMountPose(ca,out var mPosW,out _,out _,out _))
-            {
-                float bestD=0.75f;
-                for(int pi=0;pi<t.AllPlates.Count;pi++)
-                {
-                    var pe=t.AllPlates[pi];
-                    if(pe.Plate==null||pe.Plate.WasCollected||ca.ShieldPlatePtrs.Contains(pe.Plate.Pointer))continue;
-                    float pd=BoundsDistance(pe.Rends,mPosW,out _);
-                    if(pd<bestD){bestD=pd;supportPe=pe;}
-                }
-            }
             if(supportPe!=null)
             {
                 ca.SupportPlate=supportPe;
@@ -415,6 +403,7 @@ public sealed partial class Runtime
 
     private bool IsBarrelDetached(Tracked t,BarrelEntry be)
     {
+        if(be.Severed)return true;
         if(be.SegmentVuid!=0&&t.CannonByVuid.TryGetValue(be.SegmentVuid,out var bySeg))return bySeg.Detached;
         if(be.CannonVuid!=0&&t.CannonByVuid.TryGetValue(be.CannonVuid,out var byCan))return byCan.Detached;
         if(be.Cannon!=null&&!be.Cannon.WasCollected)
@@ -515,17 +504,7 @@ public sealed partial class Runtime
         return true;
     }
 
-    private bool IsSupportPlateIntact(Tracked t,int supVuid,Vector3 mountPosW,Vector3 rightW,Vector3 upW,double mountRadiusM)
-    {
-        if(supVuid==0)return false;
-        if(led.IsGone(t.Root,supVuid)||State.IsHidden(t.Root,supVuid))return false;
-        if(!dents.ContainsKey((t.Root,supVuid)))return true;
-        if(ProbePlateSupportForCannon(t,supVuid,mountPosW,rightW,upW,mountRadiusM,out bool supLost,out int supInit,out _))
-            return !supLost&&supInit>=2;
-        return true;
-    }
-
-    private void CheckCannonSupportAfterPlateDamage(Tracked t,int plateVuid,PlateSide brokenSide,bool plateBroken,Vector3 holeHitW,double holeRadiusM,Vector3 blastPos,bool hasBlast)
+    private void CheckCannonSupportAfterPlateDamage(Tracked t,int plateVuid,PlateSide brokenSide,bool plateBroken,double holeRadiusM,Vector3 blastPos,bool hasBlast)
     {
         var p=Plugin.Instance;
         if(!p.CannonDetachEnabled.Value||!p.BreakEnabled.Value||t.Cannons.Count==0)return;
@@ -540,108 +519,93 @@ public sealed partial class Runtime
         for(int i=0;i<t.Cannons.Count;i++)
         {
             var ca=t.Cannons[i];
-            if(ca.Detached)continue;
+            if(ca.Detached||ca.SupportPlateVuid==0||ca.SupportPlateVuid!=plateVuid)continue;
             if(damagedPlate!=null&&ca.ShieldPlatePtrs.Contains(damagedPlate.Pointer))continue;
             if(!TryCannonMountPose(ca,out var mountPosW,out var rightW,out var upW,out _))continue;
-
-            bool isSupport=ca.SupportPlateVuid==plateVuid;
-            double distToHole=(mountPosW-holeHitW).magnitude;
-            if(!isSupport)
-            {
-                if(ca.SupportPlateVuid!=0&&distToHole>holeRadiusM+ca.MountRadiusM+0.35)continue;
-                if(ca.SupportPlateVuid==0&&distToHole>holeRadiusM+0.50)continue;
-            }
 
             if(plateBroken)
             {
                 bool sideMatches=brokenSide==PlateSide.Whole||(damagedPlate!=null&&SideOfPoint(damagedPlate,plan,mountPosW)==brokenSide);
                 if(!sideMatches)continue;
-                if(!isSupport&&ca.SupportPlateVuid!=0)
-                {
-                    if(IsSupportPlateIntact(t,ca.SupportPlateVuid,mountPosW,rightW,upW,ca.MountRadiusM))
-                        continue;
-                    if(distToHole>ca.MountRadiusM+0.50)continue;
-                }
                 DetachCannonAssembly(t,ca,CannonDetachCause.MountLost,blastPos,hasBlast,ratio:1.0,extraNote:$"support plate vuid={plateVuid} broken ({SideName(brokenSide)})");
                 continue;
             }
 
-            if(ProbePlateSupportForCannon(t,plateVuid,mountPosW,rightW,upW,ca.MountRadiusM,out bool lost,out int supInit,out int supNow))
+            if(ProbePlateSupportForCannon(t,plateVuid,mountPosW,rightW,upW,ca.MountRadiusM,out bool lost,out int supInit,out int supNow)&&lost)
             {
-                bool trigger=lost||(supInit<2&&isSupport&&CannonMountMath.IsFallbackHoleEngulfingMount(distToHole,holeRadiusM,ca.MountRadiusM));
-                if(!trigger)continue;
-                if(!isSupport&&ca.SupportPlateVuid!=0)
-                {
-                    if(IsSupportPlateIntact(t,ca.SupportPlateVuid,mountPosW,rightW,upW,ca.MountRadiusM))
-                        continue;
-                }
                 DetachCannonAssembly(t,ca,CannonDetachCause.MountLost,blastPos,hasBlast,ratio:Math.Clamp(holeRadiusM/0.35,0.8,2.5),extraNote:$"collar support lost on vuid={plateVuid} ({supNow}/{supInit})");
-            }
-            else if(isSupport&&CannonMountMath.IsFallbackHoleEngulfingMount(distToHole,holeRadiusM,ca.MountRadiusM))
-            {
-                DetachCannonAssembly(t,ca,CannonDetachCause.MountLost,blastPos,hasBlast,ratio:Math.Clamp(holeRadiusM/0.35,0.8,2.5),extraNote:$"mount engulfed by vuid={plateVuid} breach (d={distToHole:0.00}m, R={holeRadiusM:0.00}m)");
             }
         }
     }
 
-    private void HandleCannonBlast(BlastEvent e,double effBase,double reach,double cal,double destrScale,Dictionary<long,BlastWaveState>? blastWaves)
+    private bool TrySeverBarrel(Tracked t,BarrelEntry hit,Vector3 blastPos,double distance,double cut,double damage)
     {
-        var p=Plugin.Instance;
-        if(!p.CannonDetachEnabled.Value||!p.BreakEnabled.Value||effBase<=0)return;
-        string kind=(e.Kind??"").Trim().ToLowerInvariant();
-        if(kind is "era" or "heat")return;
-        bool isAphe=kind=="aphe";
+        var ca=t.Cannons.Find(c=>!c.Detached&&c.Segments.Contains(hit));
+        if(ca==null||ca.Cannon==null||ca.Cannon.WasCollected)return false;
+        double strength=CannonMountMath.MountStrength(Plugin.Instance.CannonMountStrength.Value,ca.CalibreMm);
+        if(!CannonMountMath.SeversBarrel(cut,hit.OuterRadiusM,distance,damage,strength))return false;
 
-        double vehicleCutoffSq=(reach+45.0)*(reach+45.0);
-        double baseStr=p.CannonMountStrength.Value;
-
-        foreach(var t in tracked.Values)
+        // Follow only the gun's own segment order, from the damaged joint to the muzzle.
+        // If a segment cannot be identified, keep the gash and leave the assembly alone.
+        var model=ca.Cannon.Barrel?.TryCast<CannonBarrelModel>();
+        if(model==null||model.WasCollected)return false;
+        var segments=model.segments;
+        if(segments==null)return false;
+        var broken=new List<BarrelEntry>();
+        var meshes=new List<(Renderer R,Mesh M,Bounds WorldB)>();
+        for(int i=0;i<segments.Length;i++)
         {
-            if(t.Cannons.Count==0)continue;
-            if(isAphe&&!HasRecentPlatePen(t.Root,e.Frame))continue;
-            try{if((t.V.transform.position-e.Pos).sqrMagnitude>vehicleCutoffSq)continue;}catch{}
-
-            BlastWaveState? wave=null;
-            blastWaves?.TryGetValue(t.Root,out wave);
-
-            var toDetach=new List<(CannonAssembly Ca,double Dist,double Ratio)>();
-            for(int i=0;i<t.Cannons.Count;i++)
-            {
-                var ca=t.Cannons[i];
-                if(ca.Detached)continue;
-                if(!TryCannonMountPose(ca,out var mountPosW,out _,out _,out _))continue;
-
-                double centerDist=(mountPosW-e.Pos).magnitude;
-                double effDist=CannonMountMath.EffectiveBlastDistance(centerDist,ca.MountRadiusM);
-                if(effDist>reach)continue;
-
-                if(centerDist>0.18&&IsBlastOccluded(t,ca.MantletVuid!=0?ca.MantletVuid:ca.CannonVuid,e.Pos,mountPosW))
-                {
-                    bool portalOk=(isAphe&&centerDist<=1.35)
-                        ||(wave!=null&&wave.AnyBreached&&wave.ResidualBreachMm>2.0
-                           &&(centerDist<=Math.Max(0.60,wave.MaxBreachHoleR+0.35)
-                              ||BreachDamageMath.IsBehindHole(new V3(wave.BreachPosW.x,wave.BreachPosW.y,wave.BreachPosW.z),new V3(wave.BreachInwardW.x,wave.BreachInwardW.y,wave.BreachInwardW.z),new V3(mountPosW.x,mountPosW.y,mountPosW.z),Math.Max(0.45,wave.MaxBreachHoleR*1.5))));
-                    if(!portalOk)continue;
-                }
-
-                double dmg=CannonMountMath.CannonBlastDamage(effBase,cal,effDist,p.BlastRadiusPer100mm.Value,p.MinCalibreMm.Value,destrScale);
-                if(dmg<=0)continue;
-                ca.Damage+=dmg;
-                double str=CannonMountMath.MountStrength(baseStr,ca.CalibreMm);
-                if(ca.Damage>=str)
-                    toDetach.Add((ca,effDist,ca.Damage/str));
-            }
-
-            if(toDetach.Count==0)continue;
-            toDetach.Sort((a,b)=>a.Dist.CompareTo(b.Dist));
-            int cap=Math.Min(CannonMountMath.MaxCannonsPerBlast,toDetach.Count);
-            for(int i=0;i<cap;i++)
-            {
-                var x=toDetach[i];
-                if(x.Ca.Detached)continue;
-                DetachCannonAssembly(t,x.Ca,CannonDetachCause.DirectBlast,e.Pos,hasBlast:true,ratio:x.Ratio,extraNote:$"HE cal={cal:0}mm d={x.Dist:0.00}m dmg={x.Ca.Damage:0.0}/{CannonMountMath.MountStrength(baseStr,x.Ca.CalibreMm):0.0}");
-            }
+            var seg=segments[i];
+            if(seg==null||seg.WasCollected)return false;
+            if(broken.Count==0&&seg.Pointer!=hit.Segment.Pointer)continue;
+            var be=ca.Segments.Find(b=>b.Segment!=null&&!b.Segment.WasCollected&&b.Segment.Pointer==seg.Pointer);
+            if(be==null)return false;
+            if(be.Severed)break;
+            if(be.Rend==null||be.Rend.WasCollected||be.Filter==null||be.Filter.WasCollected)return false;
+            var m=be.Filter.sharedMesh;
+            if(m==null||m.vertexCount==0)return false;
+            broken.Add(be);
+            meshes.Add((be.Rend,m,be.Rend.bounds));
         }
+        if(broken.Count==0)return false;
+
+        int id=-(++cannonHideSeq);
+        var rec=new HideRecord();
+        hideRecords[(t.Root,id)]=rec;
+        void Hide(Renderer? r)
+        {
+            if(r==null||r.WasCollected||r.gameObject==t.V.gameObject||!ca.SeveredRenderers.Add(r.Pointer))return;
+            rec.Enabled.Add((r,r.enabled));
+            r.enabled=false;
+        }
+        // Never walk a shared vehicle or gun hierarchy for a segment's LODs.
+        void HideModel(object? raw)
+        {
+            if(raw is not Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase obj||obj.WasCollected)return;
+            var group=obj.TryCast<VehicleRendererGroup>();
+            if(group!=null&&!group.WasCollected&&group.gameObject!=t.V.gameObject)
+            {
+                var lods=group.lods;
+                if(lods!=null)for(int i=0;i<lods.Count;i++)Hide(lods[i]?.Renderer);
+                Hide(group.shadow?.Renderer);
+            }
+            else Hide(obj.TryCast<Component>()?.GetComponent<Renderer>());
+        }
+        foreach(var be in broken)
+        {
+            be.Severed=true;
+            Hide(be.Rend);
+            HideModel(be.Segment.model);
+            if(be.SegmentVuid!=0&&be.SegmentVuid!=ca.CannonVuid)
+                RemovePartArmourInPlace(t,t.Root,be.SegmentVuid);
+        }
+        // The bore runs the full length of the barrel and would otherwise float past the break.
+        HideModel(model.boreModel);
+        HideModel(model.muzzle);
+        int killed=KillCannonHealthPools(t,new List<CannonAssembly>{ca},broken);
+        bool debrisMade=SpawnCannonDebris(ca,meshes,id,CannonDetachCause.DirectBlast,blastPos,true,damage/strength);
+        Plugin.Info($"[BARREL] severed cannon={ca.CannonVuid} segment={hit.SegmentVuid} count={broken.Count} d={distance:0.00}m dmg={damage:0.0}/{strength:0.0} debris={debrisMade} poolsKilled={killed}");
+        return true;
     }
 
     private void DetachCannonAssembly(Tracked t,CannonAssembly ca,CannonDetachCause cause,Vector3 blastPos,bool hasBlast,double ratio,string extraNote)
@@ -686,6 +650,7 @@ public sealed partial class Runtime
         void AddRend(Renderer? r,bool allowShieldPlate=false)
         {
             if(r==null||r.WasCollected||r.gameObject==vgo||plateOwn.Contains(r.Pointer))return;
+            if(batch.Any(c=>c.SeveredRenderers.Contains(r.Pointer)))return;
             string nm=r.gameObject.name??"";
             if(nm.StartsWith("PD_"))return;
             try
@@ -864,8 +829,7 @@ public sealed partial class Runtime
                 foreach(var tr in go.GetComponentsInChildren<Transform>(true))
                 {
                     if(tr==null||tr.gameObject==go||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
-                    tr.gameObject.SetActive(false);
-                    hiddenDecals.Add(tr.gameObject);
+                    RetireImpactMark(tr);
                 }
             }catch{}
         }
@@ -940,6 +904,7 @@ public sealed partial class Runtime
                 for(int si=0;si<c.Segments.Count;si++)
                 {
                     var be=c.Segments[si];
+                    if(be.Severed)continue;
                     try
                     {
                         var mf=be.Filter;
@@ -968,6 +933,36 @@ public sealed partial class Runtime
             }catch{}
         }
 
+        bool spawnedDebris=SpawnCannonDebris(ca,ownMeshes,recVuid,cause,blastPos,hasBlast,ratio);
+
+        // Remove DamageModel armour triangles InPlace + mark shield plates broken.
+        bool colRemoved=false;
+        for(int bi=0;bi<batch.Count;bi++)
+        {
+            var c=batch[bi];
+            if(c.CannonVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.CannonVuid);
+            if(c.BreechVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.BreechVuid);
+            if(c.MantletVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.MantletVuid);
+            if(c.LayingDriveVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.LayingDriveVuid);
+            for(int si=0;si<c.SegmentVuids.Count;si++)
+                colRemoved|=RemovePartArmourInPlace(t,root,c.SegmentVuids[si]);
+        }
+        for(int si=0;si<combinedShieldVuids.Count;si++)
+        {
+            int sv=combinedShieldVuids[si];
+            colRemoved|=RemovePartArmourInPlace(t,root,sv);
+            led.ForceBreak(root,sv,PlateSide.Whole);
+            State.SetHidden(root,sv,true);
+        }
+
+        int poolsKilled=KillCannonHealthPools(t,batch);
+
+        Plugin.Info($"[CANNON] {t.Name}: detached cannon assembly vuid={ca.CannonVuid} (cal={ca.CalibreMm:0}mm, cause={cause}, {extraNote}): rends={hiddenRends} debris={spawnedDebris} colliderRemoved={colRemoved} poolsKilled={poolsKilled}");
+    }
+
+    private bool SpawnCannonDebris(CannonAssembly ca,List<(Renderer R,Mesh M,Bounds WorldB)> ownMeshes,int recVuid,CannonDetachCause cause,Vector3 blastPos,bool hasBlast,double ratio)
+    {
+        var p=Plugin.Instance;
         bool spawnedDebris=false;
         if(p.DebrisEnabled.Value&&ownMeshes.Count>0)
         {
@@ -1045,33 +1040,10 @@ public sealed partial class Runtime
             DebrisLine($"[DEBRIS] cannon vuid={debVuid} cause={cause} parts={subParts+1} v0={v0:0.0}m/s spin={kin.SpinDegPerS:0}deg/s live={debris.Count}");
             spawnedDebris=true;
         }
-
-        // Remove DamageModel armour triangles InPlace + mark shield plates broken.
-        bool colRemoved=false;
-        for(int bi=0;bi<batch.Count;bi++)
-        {
-            var c=batch[bi];
-            if(c.CannonVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.CannonVuid);
-            if(c.BreechVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.BreechVuid);
-            if(c.MantletVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.MantletVuid);
-            if(c.LayingDriveVuid!=0)colRemoved|=RemovePartArmourInPlace(t,root,c.LayingDriveVuid);
-            for(int si=0;si<c.SegmentVuids.Count;si++)
-                colRemoved|=RemovePartArmourInPlace(t,root,c.SegmentVuids[si]);
-        }
-        for(int si=0;si<combinedShieldVuids.Count;si++)
-        {
-            int sv=combinedShieldVuids[si];
-            colRemoved|=RemovePartArmourInPlace(t,root,sv);
-            led.ForceBreak(root,sv,PlateSide.Whole);
-            State.SetHidden(root,sv,true);
-        }
-
-        int poolsKilled=KillCannonHealthPools(t,batch);
-
-        Plugin.Info($"[CANNON] {t.Name}: detached cannon assembly vuid={ca.CannonVuid} (cal={ca.CalibreMm:0}mm, cause={cause}, {extraNote}): rends={hiddenRends} debris={spawnedDebris} colliderRemoved={colRemoved} poolsKilled={poolsKilled}");
+        return spawnedDebris;
     }
 
-    private static int KillCannonHealthPools(Tracked t,List<CannonAssembly> batch)
+    private static int KillCannonHealthPools(Tracked t,List<CannonAssembly> batch,List<BarrelEntry>? barrelOnly=null)
     {
         int killed=0;
         var ownerPtrs=new HashSet<IntPtr>();
@@ -1085,6 +1057,11 @@ public sealed partial class Runtime
                 if(v!=0)ownerVuids.Add(v);
             }
             AddComp(ca.Cannon,ca.CannonVuid);
+            if(barrelOnly!=null)
+            {
+                foreach(var be in barrelOnly)AddComp(be.Segment,be.SegmentVuid);
+                continue;
+            }
             AddComp(ca.Breech,ca.BreechVuid);
             AddComp(ca.Mantlet,ca.MantletVuid);
             AddComp(ca.LayingDrive,ca.LayingDriveVuid);

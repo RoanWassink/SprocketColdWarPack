@@ -10,7 +10,7 @@ internal sealed record ForensicBand(ForensicLayer Layer,float EntryX,float ExitX
 internal sealed record ForensicPlateBand(ForensicArrayPlate Plate,float EntryX,float ExitX,double Angle,double NormalMm,float[] Polygon,IReadOnlyList<ForensicSubBand> Subs,float? Top=null,float? Bottom=null);
 /// <summary>0.22.42: the plates of a composite array front to back, one continuous band each.</summary>
 internal sealed record ForensicArrayBand(ForensicArray Array,float EntryX,float ExitX,IReadOnlyList<ForensicPlateBand> Plates);
-/// <summary>0.22.72: an internal module on the shot line, drawn as a dotted frame on the shot line with an icon, "number name" and its result. <paramref name="Mm"/> is the measured
+/// <summary>An internal module on the shot line, with a numbered frame and a corresponding result in the key. <paramref name="Mm"/> is the measured
 /// path through the module (the frame is then on the millimetre scale); null when the report has none (a frame of fixed width, no number).</summary>
 internal sealed record ForensicModuleMark(ForensicLayer Layer,float X0,float X1,double? Mm,IReadOnlyList<string> Kinds,string Name,string Outcome,string State)
 {
@@ -121,6 +121,8 @@ internal static class CombatForensicGeometry
             // 0.22.91: a layer without a measured path that follows module frames is marked after them, in shot-line order (not under the frame of an earlier module).
             if(layer.PathMm is not >0&&!layer.Grouped&&entry<markEnd+10){entry=exit=markEnd+10;markEnd=entry;}
             double? angle=member?.AngleDegrees,normal=member?.ThicknessMm;
+            if(layer.PathFromIntervals&&layer.Parts.Count==1&&angle==null)
+                angle=layer.Parts[0].AngleDegrees;
             float[] polygon=Array.Empty<float>();var subs=new List<ForensicSubBand>();
             if(layer.PathMm!=null&&angle!=null){polygon=Polygon(entry,exit,angle.Value);subs=Split(layer.Sublayers,entry,exit,angle.Value);}
             // 0.22.43: a module grouped with a plate keeps the plate's band (and constituents). 0.22.72: the module is a framed icon of fixed width (the path measured

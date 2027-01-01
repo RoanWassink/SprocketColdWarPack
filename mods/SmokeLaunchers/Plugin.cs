@@ -12,8 +12,8 @@ using UnityEngine.SceneManagement;
 using SerializationInfo = Il2CppSystem.Runtime.Serialization.SerializationInfo;
 namespace SprocketSmokeLaunchers;
 
-[BepInPlugin(Guid, "Sprocket Smoke Launchers", "0.2.5-datums.2")]
-[BepInDependency(Keybinds.PluginGuid, ">=0.1.5 <0.2.4")]
+[BepInPlugin(Guid, "Sprocket Smoke Launchers", "0.3.0")]
+[BepInDependency(Keybinds.PluginGuid, ">=0.1.5 <0.2.5")]
 public sealed class Plugin : BasePlugin
 {
     public const string Guid="sprocket.smokelaunchers";
@@ -21,6 +21,7 @@ public sealed class Plugin : BasePlugin
     internal static ModKeybind Fire=null!;
     internal static ConfigEntry<bool> Enabled=null!;
     internal static ConfigEntry<float> SoundVolume=null!;
+    internal static Harmony Patches => Instance.harmony!;
     private Harmony? harmony, iconHarmony;
     public override void Load()
     {
@@ -36,16 +37,22 @@ public sealed class Plugin : BasePlugin
         harmony=new Harmony(Guid);
         try { harmony.PatchAll(typeof(Hooks)); AddComponent<SmokeDriver>(); }
         catch { harmony.UnpatchSelf(); Keybinds.Unregister(Guid,"fire-salvo"); throw; }
+        try { harmony.PatchAll(typeof(BankEditor)); }
+        catch(Exception ex) { Runtime.Warn("Launcher editor unavailable",ex); }
+        try { harmony.PatchAll(typeof(BankPlacement)); }
+        catch(Exception ex) { Runtime.Warn("Bank surface alignment unavailable",ex); }
+        try { harmony.PatchAll(typeof(SmokeVision)); }
+        catch(Exception ex) { Runtime.Warn("AI smoke filtering unavailable",ex); }
         try { iconHarmony=new Harmony(Guid+".icons"); iconHarmony.PatchAll(typeof(IconHooks)); }
         catch(Exception ex) { iconHarmony?.UnpatchSelf(); Runtime.Warn("Optional icon patch",ex); }
-        Log.LogInfo("Smoke Launchers 0.2.5-datums.2: three native tubes / one salvo per bank, visual smoke only; no AI or thermal occlusion claim. Configure Fire smoke salvo in Settings/keybinds.");
+        Log.LogInfo("Smoke Launchers 0.3.0: procedural banks, one salvo per combat.");
     }
     public override bool Unload()
     {
         Runtime.Shutdown(); iconHarmony?.UnpatchSelf(); IconHooks.Cleanup(); harmony?.UnpatchSelf(); Keybinds.Unregister(Guid,"fire-salvo"); return true;
     }
 }
-internal static class Runtime
+internal static partial class Runtime
 {
     internal const string Tag="smokeLauncherBank", Component="smokeLauncherBankModel", SaveKey="smokeLauncherAmmoV1";
     internal const string PartGuid="ab3b7c19-7533-4dad-897f-ddb739234a16";
@@ -53,6 +60,9 @@ internal static class Runtime
     {
         internal readonly VehicleObject Object;
         internal VehicleObjectModel Model;
+        internal int SelectedTube, EditorPage;
+        internal Launcher Settings=Launcher.Default, Geometry;
+        internal Mesh? Mesh;
         internal readonly SessionAmmo Ammo=new();
         internal bool BalanceReported, NativeLoaded, ResourceRequested;
         internal LaunchAudio.Voice? Voice;
@@ -61,22 +71,62 @@ internal static class Runtime
     private static readonly Dictionary<int,Bank> Banks=new();
     private static readonly SessionLedger Session=new();
     private static int observedMode;
+    private static bool checkedBridge;
+    private static float lastControl;
+    private static bool photoActive;
+    private static Camera? photoCamera;
+    private static void ObservePhoto(PhotomodeController? controller,bool control)
+    {
+        // Read the native state through the transition as well as Active.
+        // The player can hide the overlay without leaving photo mode.
+        bool previous=photoActive;
+        photoActive=!control && SceneManager.GetSceneByName("PhotomodeOverlay").isLoaded;
+        photoCamera=null;
+        try
+        {
+            var photo=controller?.photomode;
+            if(photo!=null && photo.state!=PhotomodeState.Inactive)
+            {
+                photoActive=true;
+                var player=photo.photomodePlayerState?.TryCast<Sprocket.Gameplay.PhotomodePlayerState>();
+                photoCamera=player?.photomodeController?.controlledCamera;
+            }
+        }
+        catch(Exception ex) { Warn("Reading photo camera",ex); }
+        if(previous!=photoActive && CloudPool.HasSmoke)
+            Plugin.Instance.Log.LogInfo($"[Smoke] Photo mode={photoActive}, smoke retained.");
+    }
     internal static void ObserveCombat(Sprocket.GameControl.GameController controller)
     {
+        if(!checkedBridge)
+        {
+            checkedBridge=true;
+            try { TacticalSalvo.Install(Plugin.Patches); }
+            catch(Exception ex) { Warn("Tactical AI salvo integration",ex); }
+        }
         var mode=controller.gamemode;
         int id=mode==null ? 0 : mode.GetInstanceID();
+        var scenario=mode?.TryCast<ScenarioGameMode>();
+        var deathmatch=scenario==null ? mode?.TryCast<DeathmatchGameMode>() : null;
+        bool control=SceneManager.GetSceneByName("VehicleControlUI").isLoaded;
+        ObservePhoto(scenario?.photomodeController ?? deathmatch?.photomodeController,control);
+        if(Session.Active && (id==observedMode || id==0))
+        {
+            if(control || photoActive) lastControl=Time.unscaledTime;
+            if(SmokeRules.HoldCombat(photoActive,control,SceneManager.GetSceneByName("VehicleDesignerUI").isLoaded,
+                Time.unscaledTime-lastControl)) return;
+        }
         if(id!=observedMode) { EndCombat(); observedMode=id; }
         bool combat=false;
         if(mode!=null && mode.State==GameModeState.Running)
         {
-            var scenario=mode.TryCast<ScenarioGameMode>();
             if(scenario!=null) combat=scenario.activeState!=null && scenario.mission!=null && scenario.activeState.Pointer==scenario.mission.Pointer && scenario.activeState.Active;
-            else { var deathmatch=mode.TryCast<DeathmatchGameMode>(); combat=deathmatch!=null && deathmatch.missionRunning; }
+            else combat=deathmatch!=null && deathmatch.missionRunning;
         }
         if(combat) BeginCombat(); else if(Session.Active) EndCombat();
     }
-    internal static void BeginCombat() { if(!Session.Active && Session.Begin(System.Guid.NewGuid().ToString("N"))) { CloudPool.Clear(); LaunchAudio.Clear(); Plugin.Instance.Log.LogInfo("[Smoke SESSION] New combat: banks prepared with one three-grenade salvo."); } }
-    internal static void EndCombat() { Session.End(); CloudPool.Clear(); LaunchAudio.Clear(); }
+    internal static void BeginCombat() { if(!Session.Active && Session.Begin(System.Guid.NewGuid().ToString("N"))) { ClearSalvo(); LaunchAudio.Clear(); Plugin.Instance.Log.LogInfo("[Smoke SESSION] New combat: banks prepared with one salvo."); } }
+    internal static void EndCombat() { Session.End(); ClearSalvo(); LaunchAudio.Clear(); }
     private static readonly List<Bank> Volley=new(SmokeRules.MaxBanks);
     private static readonly List<int> Removed=new(SmokeRules.MaxBanks);
     private static readonly HashSet<string> Warnings=new();
@@ -105,8 +155,8 @@ internal static class Runtime
     }
     internal static void Warn(string key,Exception ex) { if(Warnings.Add(key)) Plugin.Instance.Log.LogWarning($"[Smoke] {key}: {ex}"); }
     private static void Notice(string key,string message) { if(Warnings.Add(key)) Plugin.Instance.Log.LogWarning("[Smoke] "+message); }
-    private static void Feedback(string message)
-    { if(Time.unscaledTime<nextFeedback) return; nextFeedback=Time.unscaledTime+2; Plugin.Instance.Log.LogInfo("[Smoke] "+message); }
+    private static void Feedback(string message,bool warning=false)
+    { if(Time.unscaledTime<nextFeedback) return; nextFeedback=Time.unscaledTime+2; if(warning) Plugin.Instance.Log.LogWarning("[Smoke] "+message); else Plugin.Instance.Log.LogInfo("[Smoke] "+message); }
     private static Bank? Get(VehicleObjectModel model)
     {
         if(!Own(model)) return null;
@@ -129,11 +179,12 @@ internal static class Runtime
             }
             return;
         }
-        // Match native VehicleModelFactory scaling/flipping; no custom sign or dynamic renderer override.
+        model.staticRenderer=false;
         model.autoApplyScale=true; model.autoFlipModel=true;
         if(model.HasModel)
         {
             if(!prepared.ResourceRequested) prepared.NativeLoaded=true;
+            ApplyMesh(prepared);
             prepared.Voice ??= LaunchAudio.Create();
             // External equipment: own visual/selection geometry only; never alter attachments.
             model.generateDamageColliders=false;
@@ -160,10 +211,13 @@ internal static class Runtime
             { bank.BalanceReported=true; Plugin.Instance.Log.LogInfo($"[Smoke BALANCE] object={model.VehicleObject.GetInstanceID()} mass={model.GetMass(MassType.Everything):F3} cached={model.CachedMass:F3} cost={model.GetCost(MassType.Everything,CostType.Everything):F3}; target 18kg / 120. Native display still requires live check."); }
         }
     }
+    private const string SettingsKey="smokeLauncherSettingsV1";
     internal static void Save(VehicleComponent component,SerializationInfo info)
     {
         var model=component.TryCast<VehicleObjectModel>(); if(model==null) return;
-        var bank=Get(model); if(bank!=null) info.AddValue(SaveKey,bank.Ammo.Save(Session));
+        var bank=Get(model); if(bank==null) return;
+        info.AddValue(SaveKey,bank.Ammo.Save(Session));
+        info.AddValue(SettingsKey,bank.Settings.Save());
     }
     internal static void Load(VehicleComponent component,SerializationInfo info)
     {
@@ -172,17 +226,37 @@ internal static class Runtime
         string? value=null;
         // Enumerate to distinguish missing addon state from broken/unknown data.
         var entries=info.GetEnumerator();
-        while(entries.MoveNext()) if(entries.Name==SaveKey) { try { value=info.GetString(SaveKey); } catch { bank.Ammo.Load(Session,"invalid"); throw; } break; }
+        var settings=Launcher.Default;
+        while(entries.MoveNext())
+        {
+            if(entries.Name==SaveKey)
+            {
+                try { value=info.GetString(SaveKey); }
+                catch { bank.Ammo.Load(Session,"invalid"); throw; }
+            }
+            if(entries.Name==SettingsKey)
+            {
+                try { settings=Launcher.Load(info.GetString(SettingsKey)); }
+                catch(Exception ex) { Warn("Invalid launcher settings",ex); }
+            }
+        }
         bank.Ammo.Load(Session,value);
+        if(bank.Settings!=settings) { bank.Settings=settings; if(model.HasModel) model.ForceRebuild(); }
     }
     internal static void Input(VehicleController controller,GameTime time)
     {
         gameTime=time; CloudPool.SetCamera(controller.ActiveCamera);
-        if(!Session.Active || !Plugin.Enabled.Value || !Application.isFocused || time.PauseState!=PauseState.Unpaused || time.TimeScale<=0 || time.DeltaTime<=0 ||
+        if(!Session.Active || photoActive || !Plugin.Enabled.Value || !Application.isFocused || time.PauseState!=PauseState.Unpaused || time.TimeScale<=0 || time.DeltaTime<=0 ||
            !SceneManager.GetSceneByName("VehicleControlUI").isLoaded || Keybinds.IsConfiguring || !Plugin.Fire.WasPressedThisFrame) return;
         var vehicle=controller.ControlledVehicle?.TryCast<VehicleBehaviour>();
         if(controller.ActiveCamera==null || vehicle?.Rigidbody==null || vehicle.ControlType!=ControlType.Player || (vehicle.Flags & VehicleFlags.Enabled)==0) return;
         if(lastFireFrame==Time.frameCount) return; lastFireFrame=Time.frameCount;
+        TryFire(vehicle);
+    }
+    internal static bool TryFire(VehicleBehaviour vehicle)
+    {
+        if(!Session.Active || !Plugin.Enabled.Value || vehicle==null || vehicle.Rigidbody==null || !CloudPool.Ready) return false;
+        int required=0;
         int body=vehicle.Rigidbody.GetInstanceID(); Volley.Clear();
         foreach(var bank in Banks.Values)
         {
@@ -193,47 +267,93 @@ internal static class Runtime
             if(owner?.Rigidbody==null || owner.Rigidbody.GetInstanceID()!=body) continue;
             if(!DateAllowed(bank)) continue;
             Volley.Add(bank);
+            required+=bank.Settings.Count;
         }
-        if(Volley.Count==0) { Feedback("No loaded, installed launcher banks on controlled vehicle."); return; }
-        if(!CloudPool.Ready || !SmokeRules.CanVolley(Volley.Count,CloudPool.Free))
-        { Feedback("Salvo postponed: effects pool warming/busy or more than eight loaded banks. No ammunition spent."); return; }
-        // Reserve the entire volley before spending any bank: never partial cap consumption.
-        int fired=0;
+        bool player=vehicle.ControlType==ControlType.Player;
+        if(required==0)
+        {
+            if(player) Feedback("No loaded, installed launcher banks on controlled vehicle.");
+            return false;
+        }
+        if(!SmokeRules.Fits(required,CloudPool.Free))
+        {
+            if(player) Feedback($"Salvo needs {required} slots, {CloudPool.Free}/{SmokeRules.MaxClouds} free. No ammunition spent.",true);
+            return false;
+        }
+        int count=0;
         foreach(var bank in Volley)
         {
-            if(!bank.Ammo.TrySpend(Session)) continue; fired++;
-            var model=bank.Model; var scale=model.GetModelScale();
-            var soundPosition=Vector3.zero;
-            for(int i=0;i<SmokeRules.Tubes;i++)
+            if(!bank.Ammo.TrySpend(Session)) continue;
+            for(int i=0;i<bank.Settings.Count;i++)
             {
-                var mouth=TriLauncherGeometry.Muzzle(i); var axis=TriLauncherGeometry.Direction(i);
-                var origin=model.ModelPosition+model.ModelRotation*Vector3.Scale(new Vector3(mouth.X,mouth.Y,mouth.Z),scale);
-                var velocity=(model.ModelRotation*Vector3.Scale(new Vector3(axis.X,axis.Y,axis.Z),scale)).normalized*SmokeRules.Speed;
-                soundPosition+=origin;
-                // Include vehicle translation, bounded to prevent extreme physics glitches.
-                velocity+=Vector3.ClampMagnitude(vehicle.Rigidbody.linearVelocity,30);
-                CloudPool.Launch(origin,velocity);
+                int tube=bank.Settings.TubeAt(i);
+                Pending.Add(new(bank,body,tube,bank.Settings.Delay(tube),i==0 || bank.Settings.WaitBefore(tube)>0));
+                count++;
             }
-            LaunchAudio.Play(bank.Voice,soundPosition/SmokeRules.Tubes);
         }
-        Plugin.Instance.Log.LogInfo($"[Smoke] Fired {fired} banks / {fired*SmokeRules.Tubes} grenades; each bank empty until the next combat/Play session. Visual smoke only.");
+        Dispatch(0);
+        return count>0;
+    }
+    private readonly record struct Shot(Bank Bank,int Body,int Index,float Remaining,bool PlayCue);
+    private static readonly List<Shot> Pending=new(SmokeRules.MaxClouds);
+    internal static int Reserved => Pending.Count;
+    private static void ClearSalvo()
+    {
+        Pending.Clear();
+        CloudPool.Clear();
+        SmokeVision.Clear();
+    }
+    private static void Dispatch(float dt)
+    {
+        for(int i=0;i<Pending.Count;)
+        {
+            var shot=Pending[i];
+            if(shot.Remaining>dt) { Pending[i++]=shot with { Remaining=shot.Remaining-dt }; continue; }
+            Pending.RemoveAt(i);
+            var bank=shot.Bank; var obj=bank.Object; var model=bank.Model;
+            if(obj==null || obj.Released || obj.markedForDestroy || !obj.PhysicsEnabled ||
+                (obj.Flags & VehicleObjectFlags.Installed)==0 || model==null || !model.HasModel || model.HealthFraction<=0) continue;
+            var body=obj.Vehicle?.Behaviour?.TryCast<VehicleBehaviour>()?.Rigidbody;
+            if(body==null || body.GetInstanceID()!=shot.Body) continue;
+            var scale=model.GetModelScale();
+            var mouth=bank.Settings.Muzzle(shot.Index); var axis=bank.Settings.Axis(shot.Index);
+            var origin=model.ModelPosition+model.ModelRotation*Vector3.Scale(new Vector3(mouth.X,mouth.Y,mouth.Z),scale);
+            var direction=(model.ModelRotation*Vector3.Scale(new Vector3(axis.X,axis.Y,axis.Z),scale)).normalized;
+            CloudPool.LaunchSized(origin,direction*bank.Settings.Speed+Vector3.ClampMagnitude(body.linearVelocity,30),bank.Settings.Bore);
+            if(shot.PlayCue) LaunchAudio.Play(bank.Voice,origin);
+        }
     }
     internal static void ModelLoaded(VehicleObjectModel model)
     { var bank=Get(model); if(bank!=null) { bank.NativeLoaded=model.defaultMeshGuid==TriLauncherGeometry.MeshGuid; bank.ResourceRequested=false; } }
-    internal static void Remove(VehicleObject obj) { if(obj!=null && Banks.Remove(obj.GetInstanceID(),out var bank)) LaunchAudio.Release(bank.Voice); }
+    private static void ReleaseBank(Bank bank)
+    {
+        LaunchAudio.Release(bank.Voice);
+        if(bank.Mesh!=null) UnityEngine.Object.Destroy(bank.Mesh);
+        Pending.RemoveAll(shot=>shot.Bank==bank);
+    }
+    internal static void Remove(VehicleObject obj) { if(obj!=null && Banks.Remove(obj.GetInstanceID(),out var bank)) ReleaseBank(bank); }
     internal static void Tick()
     {
-        bool active=SceneManager.GetSceneByName("VehicleControlUI").isLoaded && Plugin.Enabled.Value;
-        if(!active) { CloudPool.Clear(); gameTime=null; if(effectsActive) LaunchAudio.Clear(); }
+        bool active=Session.Active && Plugin.Enabled.Value;
+        bool control=active && SceneManager.GetSceneByName("VehicleControlUI").isLoaded;
+        if(!active) { ClearSalvo(); gameTime=null; if(effectsActive) LaunchAudio.Clear(); }
         effectsActive=active; LaunchAudio.Warm();
-        LaunchAudio.SetPaused(gameTime!=null && (gameTime.PauseState!=PauseState.Unpaused || gameTime.TimeScale<=0));
+        bool advance=SmokeRules.Advance(control,photoActive,gameTime!=null && gameTime.PauseState==PauseState.Unpaused && gameTime.TimeScale>0);
+        LaunchAudio.SetPaused(active && !advance);
         CloudPool.Warm();
-        if(gameTime!=null && gameTime.PauseState==PauseState.Unpaused && gameTime.TimeScale>0) CloudPool.Tick(Math.Clamp(gameTime.DeltaTime,0,.1f));
+        if(advance && gameTime!=null)
+        {
+            float dt=Math.Clamp(gameTime.DeltaTime,0,.1f);
+            CloudPool.Tick(dt);
+            Dispatch(dt);
+        }
+        // A paused screen must still face the current photo camera every frame.
+        if(active) CloudPool.Render(photoActive || !control,photoCamera);
         if(Time.unscaledTime<nextCleanup) return; nextCleanup=Time.unscaledTime+1;
         Removed.Clear(); foreach(var pair in Banks) if(pair.Value.Object==null || pair.Value.Object.Released) Removed.Add(pair.Key);
-        foreach(int id in Removed) { LaunchAudio.Release(Banks[id].Voice); Banks.Remove(id); }
+        foreach(int id in Removed) { ReleaseBank(Banks[id]); Banks.Remove(id); }
     }
-    internal static void Shutdown() { CloudPool.Shutdown(); Banks.Clear(); gameTime=null; LaunchAudio.Shutdown(); }
+    internal static void Shutdown() { ClearSalvo(); CloudPool.Shutdown(); foreach(var bank in Banks.Values) ReleaseBank(bank); Banks.Clear(); gameTime=null; LaunchAudio.Shutdown(); }
 }
 [HarmonyPatch]
 internal static class Hooks
@@ -262,12 +382,3 @@ public sealed class SmokeDriver : MonoBehaviour
     public SmokeDriver(IntPtr pointer):base(pointer){}
     public void LateUpdate() { try { Runtime.Tick(); } catch(Exception ex) { Runtime.Warn("Cloud driver",ex); } }
 }
-
-
-
-
-
-
-
-
-

@@ -11,7 +11,7 @@ Plate Destruction lets armour plates and applique panels take visible and struct
 - Version: 1.1.6
 - Plugin GUID: `nero.sprocket.platedestruction.p0`
 - Needs: no other mod
-- Game version tested: 0.2.56.2 (updated for the 18 November 2026 GameAssembly)
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

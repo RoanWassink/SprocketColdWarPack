@@ -58,6 +58,7 @@ internal static class ModSettingsBridge
 
             Add(audioEnabled, "Audio & Damage", "Autoloader reload audio", requiresRestart: true);
             Add(nativeCookoff, "Audio & Damage", "Native ammo cookoff", requiresRestart: true);
+            Add(Plugin.MinimumSpallGrams, "Audio & Damage", "Minimum fragment weight (g)", step: 1f);
 
             Add(ownRounds, "Visuals", "True-size shell models");
             Add(carouselModel, "Visuals", "Carousel basket model");

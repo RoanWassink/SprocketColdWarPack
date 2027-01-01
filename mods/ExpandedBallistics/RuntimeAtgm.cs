@@ -176,7 +176,7 @@ internal static class RuntimeAtgm
             yield return (flight.Id,flight.Spawn,flight.Position,flight.Direction,flight.Calibre,flight.Burning,flight.Native);
     }
     // Extended read-only view for the optional tracer; the legacy view above is unchanged.
-    internal static IEnumerable<(int Id, float Spawn, Vector3 Position, Vector3 Direction, float Calibre, bool Burning, float Age, bool FlareEligible, Transform Native)> VisualFlightDetails(ProjectileRegister register)
+    internal static IEnumerable<(int Id, float Spawn, Vector3 Position, Vector3 Direction, float Calibre, bool Burning, float Age, bool FlareEligible, Transform Native, float? LauncherMotorAge)> VisualFlightDetails(ProjectileRegister register)
     {
         foreach(var entry in Flights.Where(e=>e.Key.Register==register.Pointer).ToArray())
         {
@@ -194,7 +194,8 @@ internal static class RuntimeAtgm
             // flight currently owns command guidance. Impact/release/reset/reuse
             // are still handled by the flight list and the effect cleanup keys.
             var flareEligible=AtgmTracerPolicy.FlareEligible(true,powered,settings.GuidanceMode);
-            yield return (entry.Key.Id,flight.SpawnTime,p.position,p.velocity.normalized,calibre*.001f,burning,age,flareEligible,p.transform);
+            float? launcherMotorAge=AtgmLauncherModel.Allows(flight.Profile)?age-(float)settings.MotorDelay:null;
+            yield return (entry.Key.Id,flight.SpawnTime,p.position,p.velocity.normalized,calibre*.001f,burning,age,flareEligible,p.transform,launcherMotorAge);
         }
     }
     private static bool KeyboardOwned(Flight flight, float now) => Ready && Enabled && flight.Profile.Atgm?.GuidanceMode == "keyboard" && flight.Guide && WireIntact(flight) && flight.Vehicle != IntPtr.Zero && flight.Vehicle == currentVehicle &&

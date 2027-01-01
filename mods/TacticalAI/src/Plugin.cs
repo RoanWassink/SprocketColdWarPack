@@ -21,7 +21,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "sprocket.tacticalai";
     public const string PluginName = "Sprocket Tactical AI";
-    public const string PluginVersion = "0.1.5";
+    public const string PluginVersion = "0.1.6";
 
     internal static ManualLogSource ModLog = null!;
     private Harmony? harmony;

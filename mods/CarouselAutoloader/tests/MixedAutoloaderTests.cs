@@ -43,7 +43,7 @@ internal static class MixedAutoloaderTests
         check(cache.TryGet(aggPtr, 6, out var hit6) && hit6 == "view-type-6", "BeltSourceCache hits stored type 6");
         check(!cache.TryGet(aggPtr, 5, out _), "new type replaces previous cached entry cleanly");
 
-        // 4. Source contract checks (v2 API, Belt no-LINQ/no-TakeShell invariant, exact 41 Harmony targets)
+        // 4. Source contract checks (v2 API, Belt no-LINQ/no-TakeShell invariant, damage hooks)
         var root = FindRoot();
         var apiSrc = File.ReadAllText(Path.Combine(root, "AmmoStorageApi.cs"));
         check(apiSrc.Contains("MixedStorageApiVersion=>2", StringComparison.Ordinal) &&
@@ -57,9 +57,10 @@ internal static class MixedAutoloaderTests
               !beltSrc.Contains("TakeShell(", StringComparison.Ordinal),
             "BeltRuntime retains zero LINQ/sort/TakeShell invariants");
         var hooks = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-            .Where(f => { var r = f.Replace('\\', '/'); return !r.Contains("/tests/") && !r.Contains("/bin/") && !r.Contains("/obj/"); })
+            .Where(f => { var r = "/"+Path.GetRelativePath(root,f).Replace('\\', '/'); return !r.Contains("/tests/") && !r.Contains("/bin/") && !r.Contains("/obj/"); })
             .Sum(f => File.ReadAllLines(f).Count(l => l.Contains("HarmonyPatch", StringComparison.Ordinal)));
-        check(hooks == 52, $"Carousel exact 52 HarmonyPatch annotations preserved (actual={hooks})");
+        int ignition=File.ReadLines(Path.Combine(root,"LoaderIgnition.cs")).Count(l=>l.Contains("HarmonyPatch",StringComparison.Ordinal));
+        check(hooks-ignition==52&&ignition==5,$"52 existing annotations and five ignition annotations (actual={hooks}, ignition={ignition})");
 
         Console.WriteLine("0.3.4 mixed autoloader regression tests PASS.");
     }

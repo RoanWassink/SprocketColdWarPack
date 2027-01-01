@@ -7,8 +7,8 @@ namespace SprocketTacticalAI;
 /// <summary>
 /// Pure 4 Hz tactical state machine producing a <see cref="TacticalDecision"/> for each of the 6 archetypes.
 /// Contains zero Unity or Il2Cpp references.
-/// Standing gameplay rule: HoldFire is ONLY true when physical gun LOS (!target.HasGunLos) is blocked;
-/// whenever target.HasGunLos == true, HoldFire is false so suppressing/component fire remains active.
+/// Standing gameplay rule: HoldFire is ONLY true when terrain blocks gun LOS (!target.HasGunLos) or
+/// mechanical elevation/depression cannot reach (!target.GunDepressionReachable); thick enemy armour never blocks firing.
 /// </summary>
 public static class DoctrineEngine
 {
@@ -30,7 +30,7 @@ public static class DoctrineEngine
             TargetCandidate? guidedTarget = FindTargetByKey(visibleTargets, state.CurrentTargetKey)
                 ?? TargetAndFirePolicy.SelectTarget(state, visibleTargets, now);
 
-            if (guidedTarget.HasValue && guidedTarget.Value.HasGunLos)
+            if (guidedTarget.HasValue && guidedTarget.Value.HasGunLos && guidedTarget.Value.GunDepressionReachable)
             {
                 TargetCandidate t = guidedTarget.Value;
                 Vector2 dir = SafeNormalize(t.PositionXZ - state.PositionXZ, state.ForwardXZ);
@@ -246,7 +246,7 @@ public static class DoctrineEngine
         bool baseSmokeTrigger,
         float now)
     {
-        bool holdFire = !target.HasGunLos;
+        bool holdFire = !target.HasGunLos || !target.GunDepressionReachable;
 
         // Preserve shoot-and-scoot / peek-a-boom reload discipline when in cover behind ridge.
         bool isTurretPeekMbt = state.Profile.Archetype == TacticalArchetype.HullDownMbt
@@ -955,8 +955,9 @@ public static class DoctrineEngine
             return false;
         }
 
-        bool holdFire = !target.HasGunLos;
-        bool fotm = (state.Profile.FireOnTheMoveAllowed || state.Specs.IsAutocannonOrRapidFire) && target.HasGunLos;
+        bool canShootCleanly = target.HasGunLos && target.GunDepressionReachable;
+        bool holdFire = !canShootCleanly;
+        bool fotm = (state.Profile.FireOnTheMoveAllowed || state.Specs.IsAutocannonOrRapidFire) && canShootCleanly;
         Vector2 facing = kind == TacticalIntentKind.FlankArc
             ? SafeNormalize(state.ActiveWaypointXZ - state.PositionXZ, dirToTarget)
             : dirToTarget;

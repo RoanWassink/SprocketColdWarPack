@@ -5,4 +5,7 @@
     <RootNamespace>SprocketFloppyParts</RootNamespace>
     <Version>0.3.10</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="checks/**/*.cs" />
+  </ItemGroup>
 </Project>

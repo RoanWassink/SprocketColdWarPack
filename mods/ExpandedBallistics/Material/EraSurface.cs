@@ -49,7 +49,7 @@ internal static class EraSurface
     private static readonly HashSet<IntPtr> EraMaterialPointers = new();
     private static readonly List<Texture2D> OwnedTextures = new();
     private static readonly List<IntPtr> TickBuffer = new();
-    private static readonly Dictionary<IntPtr, EraPaintSnapshot?> TickRefCache = new();
+    private static readonly Dictionary<IntPtr, (EraPaintSnapshot? Reference, bool Loading)> TickRefCache = new();
 
     private static VehicleMaterialConfiguration? factory, darkFactory;
     private static int appliedLogs;
@@ -184,13 +184,13 @@ internal static class EraSurface
             }
 
             var vehicle = surface.Vehicle;
-            if (!TickRefCache.TryGetValue(surface.VehiclePtr, out var refState))
+            if (!TickRefCache.TryGetValue(surface.VehiclePtr, out var state))
             {
-                refState = FindReferenceExterior(vehicle);
-                TickRefCache[surface.VehiclePtr] = refState;
+                state = (FindReferenceExterior(vehicle), IsVehicleLoading(vehicle));
+                TickRefCache[surface.VehiclePtr] = state;
             }
 
-            bool loading = IsVehicleLoading(vehicle);
+            var (refState, loading) = state;
             var eraState = ReadPaintState(surface.Material);
             var step = EraSurfaceSyncPolicy.EvaluatePending(eraState, refState, loading, entry.Checks, entry.Settled);
             entry.Checks++;

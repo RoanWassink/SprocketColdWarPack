@@ -102,6 +102,8 @@ internal static class CombatReportPanel
         var table=st.Stack(4);
         table.VisibleWhen(()=>expanded.Contains(key));
         table.Label(impact.Summary,TextStyle.Small).Colour("#b8ad94");
+        if(impact.Forensic?.Headline==DartBacking.Stop)
+            table.Label(DartBacking.Stop,TextStyle.Small).Colour("#f3cf86");
         if(impact.Blast is {IsPureBlastDetonation:true})
         {
             if(impact.BlastKpis.Length>0)

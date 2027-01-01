@@ -8,7 +8,7 @@ Visual Effects adds a visual layer to cannon shots: a muzzle blast, smoke puffs 
 - Plugin GUID: `sprocket.visualeffects`
 - Needs: no other Sprocket mod
 - Works together with: Sprocket Telescopic Mast, for lamp settings per lamp and for switching lamps in the I/O Flow editor
-- Game version tested: 0.2.56.2
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

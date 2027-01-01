@@ -21,6 +21,7 @@ internal sealed class BasketState
     internal AmmoRackBehaviour? Rack;
     internal bool MixedStorage;
     internal readonly CarouselDamagePolicy Damage=new();
+    internal CarouselVisualMesh[] HitMeshes=Array.Empty<CarouselVisualMesh>();
     internal CarouselSize Size;
     internal int ShellId = -1;
     internal string LastPreview = "";
@@ -232,6 +233,15 @@ internal static class CarouselRuntime
     }
     // Native constructor detouring is unsupported; existing Cannon.EnableBehaviour/assembly
     // and LoadTask.Update bootstrap paths initialize supply without a managed-only fallback.
+    internal static AmmoRackBehaviour? RangeSupply(BasketState state,Cannon cannon)
+    {
+        if(state.Rack!=null)return state.Rack;
+        var task=cannon.Behaviour?.LoadTask?.TryCast<LoadTask>();
+        if(task==null)return null;
+        var request=task.Request;
+        if(!InitializeRequest(task,cannon,state,ref request))return null;
+        return Supply(state,cannon,request.SizeID,request.TypeID);
+    }
     private static AmmoRackBehaviour? Supply(BasketState state, Cannon cannon, ProjectileSizeID actualSize, ProjectileTypeID type)
     {
         var size = Calculate(state.Basket, cannon);

@@ -16,7 +16,7 @@ internal struct Puff
     internal float S0, S1;         // visible size start -> end (m)
     internal float Quad;           // quad size (m): S1 / final visible diameter fraction
     internal float Peak, Rot, Spin, Lift, Seed;
-    internal float HeatPeak, HeatSeconds;
+    internal float HeatPeak, HeatSeconds, RiseIn;
 }
 
 // 0.3.1 user sliders (config). 1 = the "modern smokeless 120/125 mm gun" defaults.
@@ -83,12 +83,115 @@ internal static class PuffMath
             var a=Range(r,0,MathF.PI*2);var k=MathF.Sqrt((float)r.NextDouble())*cone;
             var dir=Vector3.Normalize(forward+side*(MathF.Cos(a)*k)+up*(MathF.Sin(a)*k));
             var slice=r.Next(FlipbookTables.SmokeSlices);var s1=Range(r,SmokeS1Min,SmokeS1Max)*sq*t.SmokeSize;
-            into[i]=new Puff{Dust=false,Slice=slice,Born=now+Range(r,0,SpawnWindow),Life=Range(r,SmokeLifeMin,SmokeLifeMax)*t.SmokeLifetime,
-                Origin=muzzle,Dir=dir,V0=Range(r,SmokeV0Min,SmokeV0Max)*sq,Drag=SmokeDrag,
+            // Interleave the fast jet, rolling shoulder and lingering vent so
+            // even a reduced particle budget leaves gas at the barrel.
+            int band=i%4;
+            bool vent=band==1;
+            float delay=vent?Range(r,.06f,SpawnWindow):band==2?Range(r,.02f,.11f):Range(r,0,.045f);
+            into[i]=new Puff{Dust=false,Slice=slice,Born=now+delay,Life=Range(r,SmokeLifeMin,SmokeLifeMax)*t.SmokeLifetime,
+                Origin=muzzle,Dir=dir,V0=Range(r,vent?22:band==2?26:34,vent?26:band==2?34:48)*sq,
+                Drag=vent?Range(r,16,30):band==2?Range(r,6,9):SmokeDrag,
                 S0=Range(r,SmokeS0Min,SmokeS0Max)*sq*t.SmokeSize,S1=s1,Quad=s1/FlipbookTables.Diameter[slice][^1],
-                Peak=Range(r,SmokePeakMin,SmokePeakMax),Rot=Range(r,0,MathF.PI*2),Spin=Range(r,-.1f,.1f),
-                Lift=Range(r,.5f,1f),Seed=Range(r,0,97)};
+                Peak=Range(r,.16f,SmokePeakMax),Rot=Range(r,0,MathF.PI*2),Spin=Range(r,-.22f,.22f),
+                HeatPeak=vent?.15f:1f,RiseIn=vent?.09f:.028f,
+                Lift=Range(r,vent?.8f:.5f,1f),Seed=Range(r,0,97)};
         }
+    }
+
+    // A short unlit ejection plume with a fast leading edge and slower wake.
+    // Interleaving preserves both origins when the renderer drops distant puffs.
+    internal static void SpawnLauncher(Random r,Vector3 rear,Vector3 front,Vector3 backward,Vector3 up,
+        float scale,float now,in PuffTuning t,Span<Puff> into,out int count)
+    {
+        count=Math.Min(into.Length,SmokeCount(scale,t.SmokeAmount*1.5f));
+        var side=Vector3.Cross(up,backward);
+        var size=MathF.Sqrt(Math.Clamp(scale,.35f,2.5f));
+        for(int i=0;i<count;i++)
+        {
+            bool exit=i%8==1;
+            // Keep the leading puff and near-tube wake even at minimum LOD.
+            float phase=(i%8) switch {0=>0f,2=>1f,3=>.5f,4=>.17f,5=>.67f,6=>.33f,_=>.83f};
+            var axis=exit?-backward:backward;
+            // A fast, narrow rear jet gives way to slower rolling exhaust near
+            // the tube. Keep the much smaller forward puff separate.
+            float spread=exit?.12f:.08f+.34f*phase;
+            var dir=Vector3.Normalize(axis+side*Range(r,-spread,spread)+up*Range(r,-spread*.6f,spread));
+            var slice=r.Next(FlipbookTables.SmokeSlices);
+            var width=size*t.SmokeSize*(exit?.47f:1f);
+            var end=Range(r,3.0f,4.7f)*width;
+            into[i]=new Puff{Slice=slice,Origin=exit?front:rear,Dir=dir,
+                Born=now+(exit?0:phase*.032f),Life=Range(r,2.4f,3.9f)*t.SmokeLifetime*(exit?.48f:1),
+                V0=(exit?8f:(63-57*phase)*Range(r,.94f,1.06f))*size,Drag=exit?5f:8f,
+                S0=(exit?.40f:.95f)*width,S1=end,RiseIn=exit?.03f:.012f,
+                Quad=end/FlipbookTables.Diameter[slice][^1],Peak=exit?.21f:.48f,
+                Rot=Range(r,0,MathF.PI*2),Spin=Range(r,-.3f,.3f),Lift=Range(r,.34f,.78f),
+                HeatPeak=.001f,HeatSeconds=.01f,Seed=Range(r,0,97)};
+        }
+    }
+
+    // The smoke mod sends outlet + 2.2 m and each grenade's simulation age.
+    // Logarithmic spacing keeps the centimetre-wide jet attached to the outlet
+    // while resolving metre-scale billows at its head.
+    private static readonly float[] JetHeights={.002f,.009f,.018f,.03f,.046f,.069f,.102f,.15f,.23f,.35f,.54f,.84f,1.31f,2.04f,3.15f};
+    internal const int ScreenSlots=48, ScreenLayers=32;
+    internal static PuffState ScreenState(Vector3 center,float age,int slot,int layer,Vector3 wind,out int slice)
+    {
+        float seed=(slot+1)*1.75488f+layer*2.399963f;
+        slice=(layer+slot)%FlipbookTables.SmokeSlices;
+        var source=center-Vector3.UnitY*2.2f;
+        float fade=Math.Clamp((25-age)/5,0,1);
+        float blend=Smooth(.54f,1.98f,age);
+        float frame,diameter,rotation,alpha,dissolve;
+        Vector3 pos;
+        if(layer<JetHeights.Length)
+        {
+            // Pin one puff to the vent. The others climb from sample to
+            // sample, fading to zero at both ends before they wrap around.
+            float step=layer==0 ? 0 : (layer-1+5.2f*age)%(JetHeights.Length-1);
+            int i=(int)step;
+            float h=JetHeights[i]+(JetHeights[i+1]-JetHeights[i])*(step-i);
+            float flow=layer==0 ? 1 : Smooth(0,.8f,step)*(1-Smooth(JetHeights.Length-2,JetHeights.Length-1,step));
+            float phase=h*4.2f-age*11+slot*3.1f;
+            h*=1+.07f*MathF.Sin(phase);
+            float head=age*3.45f;
+            float radius=.006f+.13f*h+.21f*h*Math.Clamp(h*4,0,1)+.79f*Math.Clamp(age-.29f,0,1)*Math.Min(1,h*.86f);
+            float lean=.44f*h/(1+1.2f*h);
+            pos=source+new Vector3(lean*MathF.Cos(slot*2.4f)+.086f*h*MathF.Sin(phase),
+                                   h,lean*MathF.Sin(slot*2.4f)+.09f*h*MathF.Cos(phase*.82f));
+            diameter=radius*(2.85f+.18f*MathF.Cos(phase));
+            frame=26+7*MathF.Sin(phase+seed);
+            rotation=.31f*MathF.Sin(phase*.7f+seed);
+            alpha=flow*Smooth(0,.01f,age)*Smooth(.57f*h,h+.002f,head)*(1-.68f*blend)*fade*fade;
+            dissolve=0;
+        }
+        else
+        {
+            int k=layer-JetHeights.Length;
+            bool upper=k>=9,fringe=k>=14;
+            float wave=MathF.Sin(seed*4.13f), phase=age*(.53f+.13f*wave)+seed;
+            float spread=.21f+3.46f*(1-MathF.Exp(-age*1.6f))+.064f*age;
+            float top=.42f+4.75f*(1-MathF.Exp(-age*1.58f))+.15f*age;
+            float reach=Math.Min(spread,1.1f+Math.Max(0,age-.54f)*4.7f);
+            float angle=slot*1.75f+(k<2?k*MathF.PI:k<9?(k-2)*MathF.Tau/7:
+                k<14?(k-9)*MathF.Tau/5+.45f:(k-14)*MathF.Tau/3+.9f)+.16f*MathF.Sin(phase);
+            float radius=reach*(k<2?.11f:fringe?.78f:upper?.37f:.51f)*(.95f+.1f*wave);
+            float lift=upper ? top*((fringe?.69f:.57f)+.08f*wave) : (k==0?.62f:k==1?1.88f:1.04f+.52f*wave);
+            lift=Math.Min(lift,reach*1.06f)+.18f*MathF.Sin(phase*1.6f);
+            var drift=wind/Math.Max(1f,wind.Length()/3f)*((upper?.049f:.014f)*age);
+            pos=source+new Vector3(MathF.Cos(angle)*radius,lift,MathF.Sin(angle)*radius)+drift;
+            diameter=reach*(fringe?.95f:upper?1.34f:1.63f)*(1+.09f*MathF.Cos(phase));
+            frame=(fringe?51:44)+5*MathF.Sin(phase*.82f);
+            rotation=seed+.26f*MathF.Sin(phase);
+            alpha=(fringe?.50f:upper?.82f:.94f)*Math.Min(1,blend*2.05f)*fade*fade;
+            dissolve=(fringe?.14f:0)+.2f*(1-fade);
+        }
+        // Interpolate the atlas footprint as the shader blends adjacent frames.
+        int f=(int)frame;
+        var widths=FlipbookTables.Diameter[slice];
+        float quad=diameter/(widths[f]+(widths[f+1]-widths[f])*(frame-f));
+        var centers=FlipbookTables.CenterY[slice];
+        pos.Y+=(centers[f]+(centers[f+1]-centers[f])*(frame-f)-.5f)*quad;
+        return new PuffState(pos,quad,rotation,frame,alpha,0,dissolve);
     }
 
     // Ground dust ring around the ground point below the muzzle (forward-biased).
@@ -105,10 +208,10 @@ internal static class PuffMath
             var a=Range(r,-MathF.PI,MathF.PI)*.7f+(i%6==0?MathF.PI:0);       // most puffs ahead/beside, a few behind
             var dir=Vector3.Normalize(new Vector3(flat.X*MathF.Cos(a)-flat.Z*MathF.Sin(a),0,flat.X*MathF.Sin(a)+flat.Z*MathF.Cos(a)));
             var slice=FlipbookTables.DustFirstSlice+r.Next(FlipbookTables.DustSlices);var s1=Range(r,DustS1Min,DustS1Max)*sq;
-            into[i]=new Puff{Dust=true,Style=1,Slice=slice,Born=now+Range(r,0,.08f),Life=Range(r,DustLifeMin,DustLifeMax),
+            into[i]=new Puff{Dust=true,Style=1,Slice=slice,Born=now+Range(r,.025f,.115f),Life=Range(r,DustLifeMin,DustLifeMax),
                 Origin=ground,Dir=dir,V0=Range(r,DustRingMin,DustRingMax)*sq/reach,Drag=DustDrag,
                 S0=Range(r,DustS0Min,DustS0Max)*sq,S1=s1,Quad=s1/FlipbookTables.Diameter[slice][^1],
-                Peak=DustPeak,Rot=Range(r,-.25f,.25f),Spin=0,Lift=Range(r,.12f,.3f),Seed=Range(r,0,97)};   // low: no tall column
+                Peak=Range(r,.37f,.59f),Rot=Range(r,-.25f,.25f),Spin=Range(r,-.08f,.08f),Lift=Range(r,.12f,.3f),Seed=Range(r,0,97)};
         }
     }
 
@@ -120,7 +223,7 @@ internal static class PuffMath
         if(age<=0||age>=p.Life)return 0;
         if(p.Dust)return p.Peak*Smooth(0,.08f,age)*(1-Smooth(DustFadeStart*p.Life,p.Life,age));
         var fadeStart=p.Style switch{2=>.22f,3=>.40f,4=>.25f,5=>.38f,_=>SmokeFadeStart};
-        var riseIn=p.Style==0?.06f:.04f;
+        var riseIn=p.RiseIn>0?p.RiseIn:p.Style==0?.06f:.04f;
         return p.Peak*Smooth(0,riseIn,age)*(1-Smooth(fadeStart*p.Life,p.Life,age));
     }
     internal static float Rise(in Puff p,float age)
@@ -267,7 +370,7 @@ internal static class PuffMath
     {
         var s=Math.Clamp(scale,.25f,3.5f);
         var sq=MathF.Sqrt(s);
-        var target=Math.Clamp((int)MathF.Round((ricochet?5f:7f)*sq),3,10);
+        var target=Math.Clamp((int)MathF.Round((ricochet?5f:9f)*sq),3,10);
         count=Math.Min(target,into.Length);
         var n=SafeNorm(normal,Vector3.UnitY);
         OrthoBasis(n,out var t1,out var t2);
@@ -277,12 +380,13 @@ internal static class PuffMath
             var a=Range(r,0f,MathF.PI*2f);
             var spread=Range(r,.2f,.85f);
             var dir=SafeNorm(n+(t1*MathF.Cos(a)+t2*MathF.Sin(a))*spread,n);
-            var s1=Range(r,1.8f,3.8f)*sq;
+            bool near=i%3==0;
+            var s1=Range(r,near?1.5f:2.4f,near?2.6f:4.2f)*sq;
             into[i]=new Puff{
                 Dust=false,Style=4,Slice=slice,Born=now+Range(r,0f,.04f),Life=Range(r,1.4f,2.6f),
-                Origin=pos+n*.06f,Dir=dir,V0=Range(r,6f,16f)*sq,Drag=3.4f,
+                Origin=pos+n*.06f,Dir=dir,V0=Range(r,near?2f:9f,near?4f:19f)*sq,Drag=near?5.4f:3.4f,
                 S0=Range(r,.7f,1.4f)*sq,S1=s1,Quad=s1/FlipbookTables.Diameter[slice][^1],
-                Peak=Range(r,.26f,.42f),Rot=Range(r,0f,MathF.PI*2f),Spin=Range(r,-.3f,.3f),
+                Peak=Range(r,.36f,.56f),Rot=Range(r,0f,MathF.PI*2f),Spin=Range(r,-.3f,.3f),
                 Lift=Range(r,.35f,.75f),Seed=Range(r,0f,97f),
                 HeatPeak=i<2?1.2f:0.4f,HeatSeconds=.14f
             };
@@ -343,6 +447,29 @@ internal static class PuffMath
     }
 
     // 0.5.3: HEAT jet backsplash (~70% tight outward stream + ~30% lateral armor splash collar).
+    // Sample the whole distribution when the renderer only keeps a few puffs.
+    internal static int SampleIndex(int i,int kept,int total)=>(int)((i+.5f)*total/kept);
+
+    internal static void SpawnAphePuffs(Random r,Vector3 pos,float scale,float now,float fireMul,Span<Puff> into,out int count)
+    {
+        var size=MathF.Sqrt(Math.Clamp(scale,.24f,.8f));
+        count=Math.Min(8,into.Length);
+        float phase=Range(r,0,MathF.PI*2);
+        for(int i=0;i<count;i++)
+        {
+            int slice=r.Next(FlipbookTables.SmokeSlices);
+            float azimuth=phase+i*2.399963f,y=1-2*(i+.5f)/count,radius=MathF.Sqrt(1-y*y);
+            var dir=new Vector3(radius*MathF.Cos(azimuth),y,radius*MathF.Sin(azimuth));
+            float diameter=Range(r,.95f,1.65f)*size;
+            into[i]=new Puff{
+                Dust=false,Style=4,Slice=slice,Born=now+Range(r,0,.025f),Life=Range(r,.5f,1.05f),
+                Origin=pos,Dir=dir,V0=Range(r,3f,7f)*size,Drag=5f,S0=.28f*size,S1=diameter,
+                Quad=diameter/FlipbookTables.Diameter[slice][^1],Peak=.47f,Rot=azimuth,Spin=.2f,
+                Lift=.38f,Seed=Range(r,0,97),HeatPeak=1.1f*fireMul,HeatSeconds=.08f
+            };
+        }
+    }
+
     internal static void SpawnHeatPuffs(Random r,Vector3 pos,Vector3 outward,float scale,float now,float fireMul,Span<Puff> into,out int count)
     {
         var s=Math.Clamp(scale,.25f,3.5f);
@@ -357,20 +484,22 @@ internal static class PuffMath
         {
             var isFwd=i<fwdSplit;
             var slice=r.Next(FlipbookTables.SmokeSlices);
-            var dir=isFwd?ConeDir(r,axis,t1,t2,18f,38f):ConeDir(r,axis,t1,t2,70f,85f);
-            var s1=Range(r,1.7f,3.2f)*sq;
+            // Keep a slower smoky centre at the strike face. A nearly
+            // tangential spray could cross the plane of a sloped turret.
+            var dir=isFwd?ConeDir(r,axis,t1,t2,8f,26f):ConeDir(r,axis,t1,t2,32f,48f);
+            var s1=(isFwd?Range(r,1.55f,2.7f):Range(r,1.2f,1.8f))*sq;
             into[i]=new Puff{
                 Dust=false,Style=2,Slice=slice,Born=now+Range(r,0f,.03f),Life=Range(r,1.2f,2.0f),
-                Origin=pos+axis*.12f,Dir=dir,V0=Range(r,isFwd?18f:14f,isFwd?36f:26f)*sq,Drag=3.7f,
+                Origin=pos+axis*.16f,Dir=dir,V0=Range(r,isFwd?9f:2f,isFwd?19f:4f)*sq,Drag=isFwd?4.8f:6f,
                 S0=Range(r,.8f,1.4f)*sq,S1=s1,Quad=s1/FlipbookTables.Diameter[slice][^1],
                 Peak=Range(r,.44f,.68f),Rot=Range(r,0f,MathF.PI*2f),Spin=Range(r,-.25f,.25f),
-                Lift=Range(r,.25f,.58f),Seed=Range(r,0f,97f),
-                HeatPeak=Range(r,.35f,.60f)*fire,HeatSeconds=Range(r,.06f,.11f)
+                Lift=Range(r,.42f,.85f),Seed=Range(r,0f,97f),
+                HeatPeak=Range(r,.42f,.66f)*fire,HeatSeconds=Range(r,.11f,.17f)
             };
         }
     }
 
-    // 0.5.3: HESH tamped plastic-explosive plate blast (~55% outward plume + ~45% wide radial armor sheet).
+    // HESH spreads mainly along the plate with a smaller outward plume.
     internal static void SpawnHeshPuffs(Random r,Vector3 pos,Vector3 outward,float scale,float now,float fireMul,Span<Puff> into,out int count)
     {
         var s=Math.Clamp(scale,.25f,3.5f);
@@ -380,12 +509,12 @@ internal static class PuffMath
         count=Math.Min(target,into.Length);
         var axis=SafeNorm(outward,Vector3.UnitY);
         OrthoBasis(axis,out var t1,out var t2);
-        var fwdSplit=count*55/100;
+        var fwdSplit=count*35/100;
         for(var i=0;i<count;i++)
         {
             var isFwd=i<fwdSplit;
             var slice=r.Next(FlipbookTables.SmokeSlices);
-            var dir=isFwd?ConeDir(r,axis,t1,t2,28f,55f):ConeDir(r,axis,t1,t2,72f,88f);
+            var dir=isFwd?ConeDir(r,axis,t1,t2,28f,55f):ConeDir(r,axis,t1,t2,78f,88f);
             var s1=Range(r,2.2f,4.2f)*sq;
             into[i]=new Puff{
                 Dust=false,Style=2,Slice=slice,Born=now+Range(r,0f,.035f),Life=Range(r,1.4f,2.3f),

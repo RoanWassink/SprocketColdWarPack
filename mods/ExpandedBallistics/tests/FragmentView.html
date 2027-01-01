@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fragmentbanen · @SHOT@</title>
+<style>
+body{background:#151610;color:#f5efd7;font:16px/1.5 system-ui;max-width:1120px;margin:3vw auto;padding:0 3vw}
+h1{font-size:clamp(22px,4vw,36px);margin:.4em 0}a,strong{color:#f3be60}
+select{background:#29291f;color:inherit;border:1px solid #82755d;padding:.5em;border-radius:4px;font:inherit;max-width:100%}
+nav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}
+canvas{display:block;width:100%;background:#10120f;border:1px solid #54493b}
+small,footer{color:#c1bba8}table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;white-space:nowrap}
+td,th{padding:.5em;text-align:right;border-bottom:1px solid #474334}th:first-child,td:first-child{text-align:left}
+tbody tr:hover{background:#323127}div{overflow:auto;max-height:40vh}th{position:sticky;top:0;background:#28271e}
+</style>
+<a href="index.html">← Schietproef</a>
+<h1>Fragmentbanen · @SHOT@</h1>
+<p id="summary"></p>
+<nav>
+<select id="filter" aria-label="Welke banen"><option value="damage">Fragmenten met schade</option><option value="contact">Alle fragmenten met contact</option><option value="all">Alle banen</option></select>
+<select id="plane" aria-label="Aanzicht"><option value="0">Bovenaanzicht</option><option value="1">Zijaanzicht</option></select>
+<select id="pick" aria-label="Fragment"></select>
+</nav>
+<canvas id="graph" width="1400" height="560"></canvas>
+<p><strong>━ Hoofdtraject</strong>　<span style="color:#8ed6d3">━ Fragment</span>　<span style="color:#ff8268">━ Fragment met schade</span>　┄ Alleen richting bij het verlaten van het model</p>
+<small>De neus wijst naar rechts. De lijnen volgen de simulatie in het voertuig. Gestippelde lijnen geven geen afstand aan. Eén fragment kan afbuigen en meer dan één onderdeel raken.</small>
+<h2>Contacten in volgorde van verwerking</h2>
+<div><table><thead><tr><th>Onderdeel</th><th>Fragment</th><th>Baanstuk</th><th>Gram</th><th>m/s</th><th>Voor</th><th>Na</th><th>Schade</th><th id="ammo">Munitie</th></tr></thead><tbody id="hits"></tbody></table></div>
+<p id="empty"></p>
+<footer>Schade is het door het spel bevestigde verlies aan levenspunten bij contact. Een vernielde korf kan geen levenspunten meer verliezen. De munitie erin kan nog wel ontbranden. De kolom Munitie toont de bezetting vlak vóór het verwerken van de treffers. Een streepje betekent dat er geen waarde beschikbaar is. Losse explosieschade valt buiten deze meting. <a href="@SHOT@-trace.json">Ruwe meting</a></footer>
+<script>
+const {Segments:S,Hits:H}=@BATCH@;
+const by=id=>document.getElementById(id), filter=by('filter'), plane=by('plane'), pick=by('pick');
+const fmt=x=>x==null?'–':x.toLocaleString('nl-NL',{maximumFractionDigits:2});
+const roots=S.filter(s=>s.Root===s.Index), group=h=>S[h.Segment].Root;
+const rack=S.find(s=>s.Ammo)?.Ammo;
+by('ammo').hidden=!rack;
+const basketHits=new Set(S.filter(s=>s.Ammo).map(s=>s.Root));
+if(rack)filter.add(new Option('Alleen de carrousel','basket'));
+const touched=new Set(H.map(group).filter(i=>i>=0)), damaged=new Set(H.filter(h=>h.Result<0).map(group).filter(i=>i>=0));
+by('summary').textContent=roots.length+' direct gevormde fragmenten · '+touched.size+' met contact · '+damaged.size+' met schade';
+if(rack)by('summary').textContent+=' · '+rack.Stock+' patronen in de carrousel · minimumgewicht '+fmt(rack.MinimumGrams)+' g';
+if(!damaged.size)filter.value='all';
+if(rack)filter.value='basket';
+function select(){
+  pick.replaceChildren(new Option('Alle in selectie',''));
+  for(const s of roots)if(visible(s))pick.add(new Option('#'+s.Index+' · '+fmt(s.Grams)+' g · '+fmt(s.SpeedMps)+' m/s',s.Index));
+  draw();
+}
+function visible(s){
+  return s.Original||filter.value==='all'||(filter.value==='basket'?basketHits:filter.value==='damage'?damaged:touched).has(s.Root);
+}
+function draw(){
+  const show=s=>s.Original||(visible(s)&&(!pick.value||s.Root===Number(pick.value)));
+  const c=by('graph').getContext('2d'), k=Number(plane.value), paths=S.filter(show);
+  const pts=paths.flatMap(s=>s.To?[s.From,s.To]:[s.From]);
+  const bounds=i=>[Math.min(...pts.map(p=>p[i])),Math.max(...pts.map(p=>p[i]))];
+  const [l,r]=bounds(2), [b,t]=bounds(k), scale=Math.min(1200/Math.max(.5,r-l),410/Math.max(.5,t-b));
+  const X=p=>700+(p[2]-(l+r)/2)*scale, Y=p=>260-(p[k]-(t+b)/2)*scale;
+  c.clearRect(0,0,1400,560);
+  function line(x,y,a,b,color,width,dash=[]){
+    c.strokeStyle=color;c.lineWidth=width;c.setLineDash(dash);c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.stroke();
+  }
+  for(let x=X([0,0,0])%scale;x<1400;x+=scale)line(x,0,x,560,'#242920',1);
+  for(let y=Y([0,0,0])%scale;y<560;y+=scale)line(0,y,1400,y,'#242920',1);
+  for(const s of paths){
+    const color=s.Original?'#f3be60':damaged.has(s.Root)?'#ff8268':'#8ed6d3';
+    const x=X(s.From),y=Y(s.From);
+    if(s.To)line(x,y,X(s.To),Y(s.To),color,s.Original?5:damaged.has(s.Root)?3:1.6);
+    else if(s.Flags.includes('ModelExit'))line(x,y,x+64*s.Direction[2],y-64*s.Direction[k],color,2,[7,5]);
+  }
+  const unit=scale>380?.25:1;
+  line(32,525,32+unit*scale,525,'#eee8d7',3);c.font='23px system-ui';c.fillStyle='#eee8d7';
+  c.fillText(fmt(unit)+' m',43+unit*scale,533);
+  const tbody=by('hits');tbody.replaceChildren();
+  const names={crewSeat:'Bemanningsplek',fuelTank:'Brandstoftank',engine:'Motor',Unknown:'Onderdeel',track:'Rupsband',basket:'Carrousel',motor:'Aandrijving',cannon:'Kanon',layingDrive:'Richtmechanisme',ammoRack:'Munitierek',transmission:'Transmissie'};
+  for(const h of H){
+    const s=S[h.Segment];if(!show(s)||(filter.value==='basket'&&h.Entity!==rack.Basket))continue;
+    const tr=tbody.insertRow();
+    for(const text of [(names[h.Component]||h.Component)+' · '+h.Entity,s.Original?'Hoofdtraject':'#'+s.Root,s.Index,fmt(s.Grams),fmt(s.SpeedMps),fmt(h.Before),fmt(h.After),fmt(Math.max(0,-h.Result))])
+      tr.insertCell().textContent=text;
+    if(rack){
+      const a=s.Ammo;
+      tr.insertCell().textContent=!a||a.Basket!==h.Entity?'–':!a.Stock?'Leeg':!a.Occupied?'Gemist':a.Eligible?'Geraakt':'Geraakt, te licht of stil';
+    }
+    if(h.Result<0)tr.style.color='#ff9d87';
+  }
+  by('empty').textContent=paths.every(s=>s.Original)?'Geen fragmenten in deze selectie.':'';
+}
+filter.onchange=select;pick.onchange=plane.onchange=draw;select();
+</script></html>

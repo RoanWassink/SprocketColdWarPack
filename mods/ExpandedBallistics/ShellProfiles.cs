@@ -14,6 +14,7 @@ internal sealed record ShellProfile(string Id, string Label, DartSettings Settin
     ShellNativeDate? RetiredAfter=null,bool KeepAfterRetirement=false,ApheProfileOverrides? Aphe=null,bool Archived=false)
 {
     internal string EffectiveKineticKind=>KineticKind.Length==0?"ap":KineticKind;
+    internal DartOptions? Dart {get;init;}
 }
 
 // Managed data only: the same validation runs before UI, previews and native shots.
@@ -30,6 +31,8 @@ internal static class ShellProfiles
     };
     private static readonly HashSet<string> Optional = new(StringComparer.Ordinal)
     { "kineticKind", "carrierDiameterFactor", "carrierMassFraction", "chemicalSource", "standoffFreeCalibres", "retiredAfter", "keepAfterRetirement", "archived", "armourThreatTags", "tandemPrecursorPenetrationMm", "threatClass", "guidanceTransport", "wireMaximumLength", "wireRetentionSeconds", "wireDisplayWidth", "wireSampleDistance", "flight", "nativeTechnologyIds", "minimumDate", "minimumEra", "behavior", "chemicalPenetrationMm", "nativeExplosivePower", "spallMultiplier", "coneHalfAngleDegrees", "explosionScale", "secondPlatePenetrationFactor", "airGapLossPerCalibre", "referenceCalibreMm", "flightSpeed", "maxTurnRate", "maximumFlightTime", "guidanceDelay", "guidanceMode", "launchSpeed", "launchSpeedMode", "launchSpeedMultiplier", "acceleration", "motorDelay", "motorBurnTime", "coastDeceleration", "topAttackAltitude", "topAttackClimbAngle", "topAttackDiveAngle", "guidanceLaw", "leadDistanceM", "rangePattern", "humpHeightM", "humpRangeMinM", "humpRangeMaxM", "humpTerminalDistanceM", "humpRampDistanceM", "directRangeBelowM", "shortRangeThresholdM", "shortRangeGuidanceDelay", "spiralAmplitudeM", "spiralFrequencyHz", "disturbanceAmplitudeM", "disturbanceFrequencyHz", "speedCalibration", "initialElevationDegrees", "apheFuseSensitivityRhaMm", "apheFuseDelayMeters", "apheMaxGapFraction", "apheMinWallClearanceMeters", "apheOpenFallbackMeters", "apheConeHalfAngleDegrees", "apheForwardMomentumBlend", "apheFragmentCountAt100Mm", "apheFragmentMassKgAt100Mm", "apheFragmentSpeedMetersPerSecond", "apheExplosionVisualScale", "apheDetonateOnStop" };
+
+    static ShellProfiles()=>Optional.UnionWith(new[]{"rodModel","rodResponse","sabotMassPercent"});
 
     internal static IReadOnlyList<ShellProfile> Parse(string json)
     {
@@ -199,6 +202,20 @@ internal static class ShellProfiles
             }
             if(profile.RetiredAfter is {} retired&&ShellEraSelection.EarliestAvailability(profile) is {} earliest&&retired<=earliest)
                 throw new FormatException($"Profile '{id}': retiredAfter must be later than its earliest availability ({earliest.Year:0000}.{earliest.Month:00}.{earliest.Day:00}).");
+            var modeName=TextOption("rodModel","standard");
+            if(modeName is not ("standard" or "detailed"))throw new FormatException($"Choose standard or detailed dart behaviour for {label}.");
+            if(modeName=="detailed")
+            {
+                if(!DartPerformance.Supported(profile))
+                    throw new FormatException($"Detailed darts need a conventional APFSDS round with a discarding sabot ({label}).");
+                var response=TextOption("rodResponse","balanced");
+                var percent=Option("sabotMassPercent",0);
+                if(response is not ("tough" or "balanced" or "brittle")||!double.IsFinite(percent)||percent<0||percent>100)
+                    throw new FormatException($"Check the material and sabot weight for {label}.");
+                profile=profile with {Dart=new(response,percent)};
+            }
+            else if(item.TryGetProperty("rodResponse",out _)||item.TryGetProperty("sabotMassPercent",out _))
+                throw new FormatException($"Turn on detailed dart behaviour to use these settings for {label}.");
             result.Add(profile);
         }
         return result;

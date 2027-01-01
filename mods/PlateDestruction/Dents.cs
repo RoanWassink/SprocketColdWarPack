@@ -161,7 +161,7 @@ internal static class MeshOps
             if(tg.ChannelHoleIds.Count==0)anyNonChannel=true;
             else foreach(int c in tg.AppliedBroken)if(!tg.ChannelHoleIds.Contains(c)){anyNonChannel=true;break;}
             if(anyNonChannel)
-                rim=RimCapBuilder.Build(sm,c=>tg.AppliedBroken.Contains(c)&&!tg.ChannelHoleIds.Contains(c),tg.ThicknessMm/1000.0/tg.Scale);
+                rim=RimCapBuilder.Build(sm,c=>tg.AppliedBroken.Contains(c)&&!tg.ChannelHoleIds.Contains(c),tg.ThicknessMm/1000.0/tg.Scale,barrelShell:tg.BarrelShell);
 
             if(tg.ChannelTunnels.Count>0)
             {
@@ -399,6 +399,8 @@ internal static class MeshOps
 /// <summary>0.7.0/1.0.4/1.0.5: One localized hole (blast or kinetic/HEAT channel) recorded for replaying onto rebased/lazy LOD targets.</summary>
 internal sealed class HoleEvent
 {
+    internal double MaxNormalM=double.PositiveInfinity;
+    internal BackingSamples? Backing;
     internal V3 Center,Normal,BlastLocal,ShotDir,InnerCenter,InnerNormal;
     internal double RadiusM,CurlDepthM,CurlWidthM,MaxAlongBackM,MaxAlongFrontM,RaggedAmp,CoreEdgeM,DepthRoughness;
     internal SplashCrownSpec OuterCrown,InnerCrown;
@@ -422,7 +424,7 @@ internal sealed class DentTarget
     internal PlateCells? PC;
     internal float Scale=1f;        // mean lossy scale of the renderer transform (mesh units to metres)
     internal double ThicknessMm=20;
-    internal bool IsLow,LowDirty,HasRimCaps;
+    internal bool IsLow,LowDirty,HasRimCaps,BarrelShell;
     internal Il2CppStructArray<Vector3>? VertBuf,NormBuf;
     internal Il2CppStructArray<Vector4>? TanBuf;
     internal readonly HashSet<int> AppliedBroken=new();

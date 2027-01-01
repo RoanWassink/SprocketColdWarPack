@@ -46,7 +46,7 @@
     "rotation": true,
     "scaling": true,
     "dynamic": false,
-    "placementMode": "upright",
+    "placementMode": "upFaceNormal",
     "scale": [
       1.0,
       1.0,

@@ -647,11 +647,49 @@ internal static class SolidShape
     }
 }
 
+// Keep the solid name and the existing front-data delimiter so previous versions
+// still build a full solid collider. The vector and a point on the selected face
+// are in mesh space, so moving the plate and undoing an edit need no global IDs.
+internal readonly record struct SolidLayerPlane(NVector Normal,NVector Point)
+{
+    private const string Prefix=CompositePlate.SolidBlockName+CompositePlate.FrontMarker+"plane1:";
+    internal string MeshName=>FormattableString.Invariant($"{Prefix}{Normal.X:R},{Normal.Y:R},{Normal.Z:R},{Point.X:R},{Point.Y:R},{Point.Z:R}]");
+    internal static SolidLayerPlane? Read(string? name)
+    {
+        if(name==null||name.Length>240||!name.StartsWith(Prefix,StringComparison.Ordinal)||!name.EndsWith(']'))return null;
+        var fields=name[Prefix.Length..^1].Split(',');
+        if(fields.Length!=6)return null;
+        Span<float> f=stackalloc float[6];
+        for(int i=0;i<6;i++)
+            if(!float.TryParse(fields[i],System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out f[i])||!float.IsFinite(f[i])||Math.Abs(f[i])>1000)return null;
+        NVector n=new(f[0],f[1],f[2]);
+        return Math.Abs(n.LengthSquared()-1)<.001f?new SolidLayerPlane(NVector.Normalize(n),new(f[3],f[4],f[5])):null;
+    }
+    internal static SolidLayerPlane? Select(PlateMeshSnapshot snapshot,bool[]? selected)
+    {
+        if(selected==null||selected.Length!=snapshot.Faces.Length||selected.Count(x=>x)!=1)return null;
+        var face=snapshot.Faces[Array.IndexOf(selected,true)];
+        if(face.Culled||face.Corners.Length<3||!(face.Normal.LengthSquared()>1e-10f))return null;
+        var point=face.Corners.Aggregate(NVector.Zero,(sum,p)=>sum+p)/face.Corners.Length;
+        return Read(new SolidLayerPlane(NVector.Normalize(face.Normal),point).MeshName);
+    }
+    internal float[]? Bands(NVector[] vertices)
+    {
+        if(vertices.Length==0)return null;
+        var n=Normal;
+        var d=vertices.Select(v=>NVector.Dot(v,n)).ToArray();
+        float min=d.Min(),max=d.Max();
+        if(!(max-min>1e-6f))return null;
+        for(int i=0;i<d.Length;i++)d[i]=(max-d[i])/(max-min);
+        return d;
+    }
+}
+
 /// <summary>0.22.82: the texts of the choice "Solid block" and the weight it gives (V x the density of the recipe over its nominal depth, air included: CassetteModel.Passive.Density).</summary>
 internal static class SolidBlockApply
 {
     internal const string Label="Solid block";
-    internal const string Help="The whole closed shape counts as the recipe: the path of the shot through it × the factor. For cast or curved shapes.";
+    internal const string Help="Draw a closed shape. A dart only crosses the material in its path. Choose how the layers run inside the shape.";
     internal const string ThinShell="The game still sees a thin shell: fragments cross the inside freely.";
     internal const string SolidCollider="Native solid damage collider: shells, fragments and armour probes see the full volume.";
     internal static bool NativeCollider=true;

@@ -18,6 +18,8 @@ internal sealed class XpbdClothSolver
     private readonly bool[] isPinned;
     private readonly int[] anchorIndex;
     private readonly Vector3[] anchorLocalPos;
+    private readonly bool[] separated;
+    internal int SeparatedAnchorCount { get; private set; }
     private readonly float[] distFromPin;
     private readonly int[] tetherRef;
 
@@ -108,6 +110,7 @@ internal sealed class XpbdClothSolver
         }
 
         prevAnchorL2W = new Matrix4x4[maxAnchor];
+        separated = new bool[maxAnchor];
         prevInterpAnchorL2W = new Matrix4x4[maxAnchor];
         interpAnchorL2W = new Matrix4x4[maxAnchor];
         anchorW2L = new Matrix4x4[maxAnchor];
@@ -294,6 +297,8 @@ internal sealed class XpbdClothSolver
         ReadOnlySpan<Matrix4x4> anchorLocalToWorld,
         Span<Vector3> outLocalPositions)
     {
+        Array.Clear(separated);
+        SeparatedAnchorCount = 0;
         if (anchorLocalToWorld.Length == 0)
         {
             int c = Math.Min(outLocalPositions.Length, restLocalPositions.Length);
@@ -558,6 +563,20 @@ internal sealed class XpbdClothSolver
         float clampedWind = Math.Clamp(windScale, 0f, 2.0f);
 
         int aCount = Math.Min(prevAnchorL2W.Length, anchorLocalToWorld.Length);
+        // Pins do not participate in stretch constraints. A hull pin left behind by a
+        // departing turret would therefore pull the cover across the entire gap.
+        // Compare the same point in both frames, independent of vehicle travel or scale.
+        for (int i = 0; i < n; i++)
+        {
+            if (!isPinned[i]) continue;
+            int a = anchorIndex[i];
+            if (a <= 0 || a >= aCount || separated[a]) continue;
+            var carrierPoint = Vector3.Transform(restLocalPositions[i], l2w0);
+            var foreignPoint = Vector3.Transform(anchorLocalPos[i], anchorLocalToWorld[a]);
+            if (Vector3.DistanceSquared(carrierPoint, foreignPoint) <= 1f) continue;
+            separated[a] = true;
+            SeparatedAnchorCount++;
+        }
         float thicknessFactor = Math.Clamp(MathF.Sqrt(avgThicknessM / 0.015f), 0.70f, 1.85f);
         var gravity = new Vector3(0f, -9.81f, 0f);
         float dampExp = MathF.Exp(-clampedDamp * 8.0f * subDt);
@@ -634,8 +653,7 @@ internal sealed class XpbdClothSolver
             {
                 if (isPinned[i])
                 {
-                    int a = anchorIndex[i] < aCount ? anchorIndex[i] : 0;
-                    var pinnedWorld = Vector3.Transform(anchorLocalPos[i], interpAnchorL2W[a]);
+                    var pinnedWorld = PinPosition(i, aCount);
                     worldPos[i] = pinnedWorld;
                     prevPos[i] = pinnedWorld;
                     vel[i] = Vector3.Zero;
@@ -740,8 +758,7 @@ internal sealed class XpbdClothSolver
             {
                 if (isPinned[i])
                 {
-                    int a = anchorIndex[i] < aCount ? anchorIndex[i] : 0;
-                    worldPos[i] = Vector3.Transform(anchorLocalPos[i], interpAnchorL2W[a]);
+                    worldPos[i] = PinPosition(i, aCount);
                     vel[i] = Vector3.Zero;
                     continue;
                 }
@@ -801,6 +818,14 @@ internal sealed class XpbdClothSolver
         var corr = diff * (c / (len * denom));
         if (!pinC) worldPos[bp.C] += corr * wC;
         if (!pinD) worldPos[bp.D] -= corr * wD;
+    }
+
+    private Vector3 PinPosition(int i, int anchorCount)
+    {
+        int a = anchorIndex[i];
+        return (uint)a >= (uint)anchorCount || separated[a]
+            ? targetWorld[i]
+            : Vector3.Transform(anchorLocalPos[i], interpAnchorL2W[a]);
     }
 
     private void EnforceDisplacementClamps(Vector3[] targetWorld, float clampedStiff)

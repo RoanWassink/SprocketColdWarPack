@@ -285,7 +285,7 @@ internal static class Feat022104ApheDetonationTests
             Check(model.Number("apheFuseSensitivityRhaMm") == 15 && Math.Abs(model.Number("apheFuseDelayMeters") - 0.60) < 1e-6 && model.Choice("apheDetonateOnStop") == "yes",
                 "5b unedited APHE shell displays defaults (15 mm, 0.60 m, DetonateOnStop=yes)");
             Check(model.LiveValue(6).Contains("320 mm RHA") && model.LiveValue(6).Contains("fuse ≥15 mm / 0.6 m")
-                && model.LiveValue(7).Contains("86 frags") && model.LiveValue(7).Contains("360°"),
+                && model.LiveValue(7).Contains("86 fragments") && model.LiveValue(7).Contains("360°"),
                 $"5b Live column shows APHE fuse and calibre-scaled burst preview ({model.LiveValue(6)} | {model.LiveValue(7)})");
 
             // Edit all 12 APHE controls and verify save -> reload -> Effective merge -> live preview update
@@ -302,7 +302,7 @@ internal static class Feat022104ApheDetonationTests
             model.SetNumber("apheOpenFallbackMeters", 0.35);
             model.SetNumber("apheExplosionVisualScale", 1.25);
             clockNow += 1.0;
-            Check(model.ErrorCount == 0 && model.LiveValue(6).Contains("fuse ≥10 mm / 1.15 m") && model.LiveValue(7).Contains("144 frags") && model.LiveValue(7).Contains("180°"),
+            Check(model.ErrorCount == 0 && model.LiveValue(6).Contains("fuse ≥10 mm / 1.15 m") && model.LiveValue(7).Contains("144 fragments") && model.LiveValue(7).Contains("180°"),
                 $"5b Live column updates dynamically after APHE edits ({model.LiveValue(6)} | {model.LiveValue(7)})");
 
             var saveRes = model.Save();
@@ -385,15 +385,15 @@ internal static class Feat022104ApheDetonationTests
             && spallRuntime.Contains("apheExtraBurst", StringComparison.Ordinal),
             "6 RuntimeSpall wires per-shell ApheRules.Effective + ricochet-safe RHA/fuse gates + Air-space APHE detonation + terminal Killed marker");
 
-        Check(Read("Plugin.cs").Contains("\"0.22.119\"", StringComparison.Ordinal)
-            && Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.119</Version>", StringComparison.Ordinal)
-            && Read("RELEASE-NOTES.md").Contains("## 0.22.119", StringComparison.Ordinal),
-            "6 Plugin.cs, csproj, and RELEASE-NOTES.md carry version 0.22.119");
+        Check(Read("Plugin.cs").Contains("\"0.22.120\"", StringComparison.Ordinal)
+            && Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.120</Version>", StringComparison.Ordinal)
+            && Read("RELEASE-NOTES.md").Contains("## 0.22.120", StringComparison.Ordinal),
+            "6 Plugin.cs, csproj, and RELEASE-NOTES.md carry version 0.22.120");
 
         int hooks = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(f => { var r = f.Replace('\\', '/'); return !r.Contains("/tests/") && !r.Contains("/bin/") && !r.Contains("/obj/"); })
             .Sum(f => File.ReadLines(f).Count(l => l.Contains("[HarmonyPatch", StringComparison.Ordinal)));
-        Check(hooks == 48, $"6 Non-test [HarmonyPatch line count stays 48 (actual={hooks})");
+        Check(hooks == 51, $"6 Non-test [HarmonyPatch line count stays 51 (actual={hooks})");
 
         Console.WriteLine($"FEAT104: {checks} checks, {failures} failures");
     }

@@ -30,8 +30,22 @@ internal static class AtgmLauncherModel
                 if(z>frontOffset||z<frontOffset-length)continue;
                 boxes.Add(new("clamp base",0,-.112f,z,.24f,.02f,clamp));
                 boxes.Add(new("clamp left",-.112f,-.06f,z,.016f,.10f,clamp));
+                foreach(int side in new[]{-1,1})
+                {
+                    boxes.Add(new("gusset",side*.098f,-.085f,z,.016f,.04f,clamp));
+                    foreach(float y in new[]{-.032f,-.086f})
+                    {
+                        boxes.Add(new("washer",side*.122f,y,z,.004f,.024f,.024f));
+                        boxes.Add(new("fastener",side*.127f,y,z,.006f,.014f,.014f));
+                    }
+                }
                 boxes.Add(new("clamp right",.112f,-.06f,z,.016f,.10f,clamp));
             }
+            boxes.Add(new("foot",0,-.166f,centre,.19f,.012f,Math.Min(.3f,length)));
+            if(length>.24f)
+                foreach(int side in new[]{-1,1})
+                    foreach(int end in new[]{-1,1})
+                        boxes.Add(new("anchor",side*.085f,-.154f,centre+end*.103f,.014f,.012f,.014f));
             boxes.Add(new("mount",0,-.146f,centre,.15f,.052f,Math.Min(.26f,length)));
         }
         return boxes.ToArray();

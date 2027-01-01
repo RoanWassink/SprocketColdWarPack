@@ -54,7 +54,8 @@ internal static class BlastWaveMath
         else
         {
             var fade = 1f - Smooth(0.18f * w.Life, w.Life, age);
-            alpha = Math.Clamp(w.Intensity * Smooth(0f, 0.015f, age) * fade, 0f, 3f);
+            // A momentary pressure front, not a lingering luminous hoop.
+            alpha = Math.Clamp(.13f * w.Intensity * Smooth(0f, .008f, age) * fade * fade, 0f, .2f);
         }
         return alpha > 1e-4f && radius > 1e-3f;
     }
@@ -73,10 +74,10 @@ internal static class BlastWaveMath
                 Born = now,
                 Life = 0.09f,
                 R0 = 0.35f * s,
-                R1 = 1.65f * s,
+                R1 = .82f * s,
                 Tau = 0.028f,
                 Param = 0.4f,
-                Intensity = 0.95f * fi,
+                Intensity = .16f * fi,
                 R = 1f, G = 0.68f, B = 0.24f
             };
         }
@@ -90,11 +91,11 @@ internal static class BlastWaveMath
                 AxisRight = rx,
                 AxisUp = ry,
                 Born = now,
-                Life = 0.22f,
+                Life = 0.105f,
                 R0 = 0.35f * s,
                 R1 = 3.2f * s,
-                Tau = 0.065f,
-                Param = 0.068f,
+                Tau = 0.042f,
+                Param = 0.12f,
                 Intensity = 0.78f,
                 R = 1f, G = 0.85f, B = 0.66f
             };
@@ -115,10 +116,10 @@ internal static class BlastWaveMath
                 Born = now,
                 Life = ricochet ? 0.09f : 0.11f,
                 R0 = 0.22f * s,
-                R1 = (ricochet ? 1.25f : 1.55f) * s,
+                R1 = (ricochet ? .74f : .91f) * s,
                 Tau = 0.028f,
                 Param = 1.1f,
-                Intensity = ricochet ? 0.95f : 1.15f,
+                Intensity = ricochet ? .38f : .52f,
                 R = 1f, G = 0.72f, B = 0.25f
             };
         }
@@ -281,10 +282,10 @@ internal static class BlastWaveMath
                 Kind = BlastWaveKind.FlashCorona,
                 Origin = pos + n * (0.20f * s),
                 Born = now,
-                Life = 0.065f,
+                Life = 0.135f,
                 R0 = 0.25f * s,
                 R1 = 1.35f * s,
-                Tau = 0.020f,
+                Tau = 0.046f,
                 Param = 0.9f,
                 Intensity = 1.05f,
                 R = 1f, G = 0.88f, B = 0.56f

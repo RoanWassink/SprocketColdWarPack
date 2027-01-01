@@ -94,7 +94,16 @@ public sealed partial class Runtime
     private readonly List<BreakJob> breakQueue=new();
     private readonly Queue<Hit> decalQueue=new();
     private readonly Dictionary<(long,int),PlateStats> stats=new();
-    private readonly List<GameObject> hiddenDecals=new();
+    // Impact marks belong to the native effect pool. Reactivating their objects
+    // during editor reset can register a projector whose material was released.
+    // Request the same retirement used for HE hits and let the pool reuse them.
+    private static bool RetireImpactMark(Transform tr)
+    {
+        var mark=tr.GetComponent<ProjectileImpactMark>();
+        if(mark==null||mark.WasCollected||mark.StopRequested)return false;
+        mark.Stop();
+        return true;
+    }
     private readonly List<(Tracked T,VehicleComponent Comp,int UntilFrame,PlateSide Side)> sweeps=new();
     private readonly HashSet<long> activeRoots=new();
     private readonly List<SimHitMark> recentSimHits=new();
@@ -170,29 +179,76 @@ public sealed partial class Runtime
             blastBudget=new LogBudget(Math.Max(0,p.MaxLines.Value),Math.Max(1,p.SummaryEvery.Value));
             if(!p.KineticLogOnly.Value&&!kineticWarned){kineticWarned=true;Plugin.Warn("Kinetic/LogOnly=false is not supported: kinetic hits never tear off a plate (log only).");}
             StartDents();
+            Safe("prepare impact code",PrepareImpactCode);
             RefreshSession();
             Plugin.Info("runtime started; playing="+inSession+" break key "+keyB);
         }
         catch(Exception e){Plugin.Warn("start: "+e);}
     }
 
+    // Prepare just our own managed code before the first shot. No Unity calls or
+    // simulated hits are run by this warmup. A failed preparation is non-fatal.
+    private static void PrepareImpactCode()
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.DeclaredOnly
+            |System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Static
+            |System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic;
+        int count=0;
+        var sw=Stopwatch.StartNew();
+        void Prepare(Type type,params string[] names)
+        {
+            foreach(var method in type.GetMethods(flags))
+            {
+                if(method.ContainsGenericParameters||!names.Contains(method.Name))continue;
+                System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.MethodHandle);
+                count++;
+            }
+        }
+        Prepare(typeof(Runtime),nameof(OnSim),nameof(ChooseTarget),nameof(HandleBlast),nameof(HandleHoleBlast),
+            nameof(ExecuteHolePunch),nameof(PlanFor),nameof(FindAttached),nameof(HideAttachedNearHole),
+            nameof(ApplyBreachInternalDamage),nameof(CheckCannonSupportAfterPlateDamage),
+            nameof(CheckModulesAndTurretsAfterPlateDamage),nameof(CheckAddonPlatesAfterPlateDamage),
+            nameof(HandleModulesAndTurretsBlast),nameof(HandleBarrelBlast),nameof(HandleRunningGearBlast),
+            nameof(HandleModuleKinetic),nameof(HandleBarrelKinetic),nameof(HandleRunningGearKinetic),
+            nameof(HandleLoosePartKinetic),nameof(DentOne),nameof(ApplyDent),nameof(ScheduleArmourHoleUpdate));
+        Prepare(typeof(MeshOps),nameof(MeshOps.Upload),nameof(MeshOps.ExtractCells),nameof(MeshOps.FromUnityMesh));
+        Prepare(typeof(LocalSubdiv),nameof(LocalSubdiv.RefineGraded));
+        Prepare(typeof(TearCurl),nameof(TearCurl.Apply));
+        Prepare(typeof(SmartNormals),nameof(SmartNormals.Compute));
+        Prepare(typeof(HolePunch),nameof(HolePunch.Punch),nameof(HolePunch.PunchChannel));
+        Prepare(typeof(RimCapBuilder),nameof(RimCapBuilder.Build));
+        Plugin.Info($"[PERF] prepared {count} managed impact methods in {sw.Elapsed.TotalMilliseconds:0.0} ms");
+    }
+
+    private static double Ms(long start,long end)=>(end-start)*1000.0/Stopwatch.Frequency;
+    private int slowFrames;
+
     public void Update()
     {
         try
         {
+            long start=Stopwatch.GetTimestamp();
             bool wasInSession=inSession;
             var reason=RefreshSession();
             if(reason!=null)ResetAll(reason);
             if(!inSession){Blasts.Clear();return;}
-            if(!wasInSession)scanAt=0;
+            if(!wasInSession){scanAt=0;slowFrames=0;}
             if(Time.realtimeSinceStartup>=scanAt){scanAt=Time.realtimeSinceStartup+1f;Scan();}
             if(!inPhotomode)PollKeys();
             PollMeasure();
             PollCoalescedRebuilds();
+            long beforeBlast=Stopwatch.GetTimestamp();
+            bool hadDents=dentQueue.Count>0;
             ProcessBlasts();
+            long afterBlast=Stopwatch.GetTimestamp();
             StepShockwaves();
+            long afterWave=Stopwatch.GetTimestamp();
             ProcessKineticHoles();
-            ProcessDents();
+            long afterKinetic=Stopwatch.GetTimestamp();
+            // Don't stack a newly queued dent on top of a slow blast. Existing work
+            // always advances, including during sustained fire.
+            if(dentQueue.Count>0&&DentQueuePolicy.StartDents(hadDents,Ms(beforeBlast,afterKinetic),Plugin.Instance.DentFrameBudgetMs.Value))ProcessDents();
+            long afterDents=Stopwatch.GetTimestamp();
             SnapMarks();
             ProcessBreaks();
             StepDebris();
@@ -202,6 +258,12 @@ public sealed partial class Runtime
             SweepHoleDecals();
             PollKeep();
             PollVisual();
+            long end=Stopwatch.GetTimestamp();
+            if(slowFrames<40&&Ms(start,end)>=8)
+            {
+                slowFrames++;
+                Plugin.Info($"[PERF] frame={Time.frameCount} total={Ms(start,end):0.0}ms scan+rebuild={Ms(start,beforeBlast):0.0} blast={Ms(beforeBlast,afterBlast):0.0} wave={Ms(afterBlast,afterWave):0.0} kinetic={Ms(afterWave,afterKinetic):0.0} dents={Ms(afterKinetic,afterDents):0.0} cleanup={Ms(afterDents,end):0.0}");
+            }
         }
         catch(Exception e){Plugin.Warn("update: "+e.Message);}
     }
@@ -304,7 +366,13 @@ public sealed partial class Runtime
         t.Model=dm;t.ModelPtr=dm.Pointer;
         if(!Plugin.Instance.EnableHitLog.Value)return;
         t.Handler=DelegateSupport.ConvertDelegate<Il2CppSystem.EventHandler<PenetrationSimulationRunEvent>>(
-            (Action<Il2CppSystem.Object,PenetrationSimulationRunEvent>)((_,e)=>{try{OnSim(t,e);}catch(Exception ex){Plugin.Warn("SimulationRan handler: "+ex.Message);}}))!;
+            (Action<Il2CppSystem.Object,PenetrationSimulationRunEvent>)((_,e)=>
+            {
+                long start=Stopwatch.GetTimestamp();
+                try{OnSim(t,e);}catch(Exception ex){Plugin.Warn("SimulationRan handler: "+ex.Message);}
+                double ms=Ms(start,Stopwatch.GetTimestamp());
+                if(ms>=8&&slowFrames<40){slowFrames++;Plugin.Info($"[PERF] frame={Time.frameCount} simulation callback={ms:0.0}ms");}
+            }))!;
         dm.add_SimulationRan(t.Handler);
     }
     private void BuildMap(Tracked t)
@@ -501,21 +569,24 @@ public sealed partial class Runtime
         var dir=h.Dir;
         last=new Hit{T=t,Comp=h.Comp,Vuid=h.Vuid,Pos=exactEntry,Normal=-dir,Dir=dir,CalibreMm=h.CalibreMm};
         if(recentSimHits.Count>=12)recentSimHits.RemoveAt(0);
-        recentSimHits.Add(new SimHitMark(Time.frameCount,new V3(exactEntry.x,exactEntry.y,exactEntry.z),new V3(dir.x,dir.y,dir.z),h.CalibreMm,t.Root,h.Vuid));
+        recentSimHits.Add(new SimHitMark(Time.frameCount,new V3(exactEntry.x,exactEntry.y,exactEntry.z),new V3(dir.x,dir.y,dir.z),h.CalibreMm,t.Root,h.Vuid,
+            (h.Flags&(FragmentFlag.Embedded|FragmentFlag.Penetrated|FragmentFlag.Deflected))==FragmentFlag.Embedded));
         if(p.DetailedLogging.Value||IsDestructible(t,h.Comp))
             Plugin.Info($"[TARGET] chosen vuid={h.Vuid} type={ClassName(h.Comp)} reason={(mode==TargetMode.FirstPlate?"first plate on path":"last plate on path")}; path vuids: {string.Join(",",path.Select(x=>x.Vuid))}; entry=({exactEntry.x:0.00},{exactEntry.y:0.00},{exactEntry.z:0.00}) via {(IsFinite(h.End)?"fragment hit":how)}");
 
         bool HasFartherHit(int startIdx,int vuid,Vector3 entryPos)
         {
             for(int k=startIdx+1;k<path.Count;k++)
-                if(path[k].Vuid==vuid&&IsFinite(path[k].End)&&(path[k].End-entryPos).sqrMagnitude>=0.0625f)return true;
+                if(path[k].Vuid==vuid&&CanExit(path[k])&&IsFinite(path[k].End)&&(path[k].End-entryPos).sqrMagnitude>=0.0625f)return true;
             return false;
         }
+        static bool CanExit(PathHit h)=>(h.Flags&(FragmentFlag.Penetrated|FragmentFlag.Embedded|FragmentFlag.Killed|
+            FragmentFlag.Deflected|FragmentFlag.GougeDeflect))==FragmentFlag.Penetrated;
         bool IsPenHole(PathHit ph,double energy)
             =>p.PenetrationHolesEnabled.Value&&PenetrationHoleMath.ShouldPunchKineticHole((ph.Flags&FragmentFlag.Penetrated)!=0,(ph.Flags&FragmentFlag.Deflected)!=0,(ph.Flags&FragmentFlag.Embedded)!=0,ph.CalibreMm,energy);
 
         int dented=0;
-        var seenHits=new Dictionary<(int,PlateSide),Vector3>();
+        var seenHits=new Dictionary<(int,PlateSide),(Vector3 Pos,bool Passed)>();
         if(IsDestructible(t,h.Comp))
         {
             var hPlan=PlanFor(t,h.Comp,h.Vuid);
@@ -529,7 +600,7 @@ public sealed partial class Runtime
                 bool alsoFar=(h.Flags&FragmentFlag.ModelExit)!=0&&!HasFartherHit(idx,h.Vuid,exactEntry);
                 QueueKineticHole(t,h.Comp,h.Vuid,hSide,exactEntry,h.Dir,h.CalibreMm,hEnergy,isExit:false,alsoPunchFarExit:alsoFar,spawnPos:h.Spawn,hasSpawn:IsFinite(h.Spawn));
             }
-            seenHits[(h.Vuid,hSide)]=exactEntry;
+            seenHits[(h.Vuid,hSide)]=(exactEntry,CanExit(h));
             dented++;
         }
 
@@ -548,13 +619,14 @@ public sealed partial class Runtime
                 if(isDestr&&Plans.TryGetValue((t.Root,ph.Vuid),out var dPlan))pSide=SideOfPoint(ph.Comp,dPlan,ent);
                 var hitKey=(ph.Vuid,pSide);
                 bool isExit=false;
-                if(seenHits.TryGetValue(hitKey,out var prevPos))
+                if(seenHits.TryGetValue(hitKey,out var previous))
                 {
-                    if(!p.ExitBlowoutEnabled.Value||(ent-prevPos).sqrMagnitude<0.0625f)continue;
+                    if(!p.ExitBlowoutEnabled.Value||(ent-previous.Pos).sqrMagnitude<0.0625f)continue;
+                    if(!previous.Passed||!CanExit(ph))continue;
                     style=DentStyle.ExitBlowout;
                     isExit=true;
                 }
-                else seenHits[hitKey]=ent;
+                else seenHits[hitKey]=(ent,CanExit(ph));
 
                 double energy=DamageFormula.KineticMJ(ph.Mass,ph.Speed);
                 bool penHole=IsPenHole(ph,energy);
@@ -1037,6 +1109,36 @@ public sealed partial class Runtime
     }
 
     private sealed class BlastTarget{internal Tracked T=null!;internal VehicleComponent Comp=null!;internal int Vuid;internal PlateSide Side;internal float Dist;internal Vector3 Closest;internal SidePlan? Plan;}
+    private void CleanHeImpact(BlastEvent e,int projectileCalibre,int nominalCalibre)
+    {
+        // The native HE carrier also raises a zero-energy kinetic hit at the same point.
+        int cancelled=dentQueue.RemoveAll(d=>d.Src==DentSrc.Kin&&d.T.Root==e.SnapRoot&&d.Vuid==e.SnapVuid
+            &&d.CalibreMm==projectileCalibre&&d.EnergyMJ<0.005&&(d.Pos-e.SnapHitPos).sqrMagnitude<0.0001f);
+        if(!Plugin.Instance.HideDecalsOnHoles.Value)return;
+        var dir=new V3(e.SnapDir.x,e.SnapDir.y,e.SnapDir.z);
+        int stopped=0,nearby=0;
+        // Pooled impact projectors can live outside the struck plate's transform tree.
+        // Once per matched HE blast, retire only native penetration marks on this shot line.
+        foreach(var mark in Object.FindObjectsOfType<ProjectileImpactMark>())
+        {
+            if(mark==null||mark.WasCollected||mark.StopRequested)continue;
+            var info=mark.activeEffect;
+            if(info==null||(info.Type&ProjectileEffectType.Penetration)==0)continue;
+            var delta=info.Position-e.SnapHitPos;
+            if(delta.sqrMagnitude>1.1f)continue;
+            if(info.Parent!=null)
+            {
+                var vehicle=info.Parent.GetComponentInParent<Vehicle>();
+                if(vehicle!=null&&tracked.TryGetValue(vehicle.Pointer,out var owner)&&owner.Root!=e.SnapRoot)continue;
+            }
+            nearby++;
+            if(!BlastSkin.MatchesHeMark(new V3(delta.x,delta.y,delta.z),dir,info.Calibre,projectileCalibre,nominalCalibre))continue;
+            mark.Stop();
+            stopped++;
+        }
+        BLine($"[HE-MARK] vuid={e.SnapVuid} nearby={nearby} stopped={stopped} cancelledKineticDents={cancelled}");
+    }
+
     private void HandleBlast(BlastEvent e)
     {
         var p=Plugin.Instance;
@@ -1062,8 +1164,10 @@ public sealed partial class Runtime
                 return;
             }
         }
+        int projectileCalibre=0;
         if(BlastSnap.TrySnap(recentSimHits,e.Frame,new V3(e.Pos.x,e.Pos.y,e.Pos.z),snapCal,out var snap,out double shift))
         {
+            projectileCalibre=snap.CalibreMm;
             var hitPos=new Vector3(snap.Pos.X,snap.Pos.Y,snap.Pos.Z);
             var hitDir=new Vector3(snap.Dir.X,snap.Dir.Y,snap.Dir.Z);
             hitDir=hitDir.sqrMagnitude>1e-8f?hitDir.normalized:Vector3.down;
@@ -1073,6 +1177,8 @@ public sealed partial class Runtime
         }
         else if(BlastSnap.TryMatchContact(recentSimHits,e.Frame,new V3(e.Pos.x,e.Pos.y,e.Pos.z),snapCal,out var contact,out double cdist,out double calong))
         {
+            projectileCalibre=contact.CalibreMm;
+            e.Embedded=contact.Embedded;
             var hitPos=new Vector3(contact.Pos.X,contact.Pos.Y,contact.Pos.Z);
             var hitDir=new Vector3(contact.Dir.X,contact.Dir.Y,contact.Dir.Z);
             hitDir=hitDir.sqrMagnitude>1e-8f?hitDir.normalized:Vector3.down;
@@ -1080,6 +1186,8 @@ public sealed partial class Runtime
             if(calong>-0.08)e.Pos=hitPos-hitDir*0.08f;
             BLine($"[BLAST] matched contact hit d={cdist:0.00}m -> hit ({hitPos.x:0.00},{hitPos.y:0.00},{hitPos.z:0.00}) vuid={contact.Vuid} cal={contact.CalibreMm}mm->{snapCal}mm dir=({hitDir.x:0.00},{hitDir.y:0.00},{hitDir.z:0.00})");
         }
+        if(e.HasSnap&&e.EbHasData&&string.Equals(e.Kind,"he",StringComparison.OrdinalIgnoreCase))
+            Safe("HE impact mark",()=>CleanHeImpact(e,projectileCalibre,snapCal));
         double effBase=p.BlastBase.Value*filter.DamageScale;
         double reach=BlastMath.Reach(p.BlastRadiusPer100mm.Value,cal);
         double tntEq=BlastBreachMath.TntEquivalent(cal,e.EbHasData,e.EbPower,e.Kind);
@@ -1252,11 +1360,10 @@ public sealed partial class Runtime
         QueueShockwave(0,subDelay,()=>
         {
             Safe("strip era blast",()=>HandleEraBlastStrip(e,cal,destrScale));
-            Safe("barrel blast",()=>HandleBarrelBlast(e,cal));
+            Safe("barrel blast",()=>HandleBarrelBlast(e,cal,effBase,moduleDestrScale));
         });
         QueueShockwave(0,modDelay,()=>
         {
-            Safe("cannon blast",()=>HandleCannonBlast(e,effBase,moduleReach,cal,moduleDestrScale,blastWaves));
             Safe("running gear blast",()=>HandleRunningGearBlast(e,effBase*Math.Clamp(Math.Pow(destrScale,0.50),0.65,2.5),holeReach,cal));
             Safe("modules & turrets blast",()=>HandleModulesAndTurretsBlast(e,effBase,moduleReach,cal,moduleDestrScale,blastWaves));
             Safe("loose part blast",()=>HandleLoosePartBlast(e,effBase,reach));
@@ -1328,7 +1435,7 @@ public sealed partial class Runtime
             }
         });
         foreach(var f in failed)Plugin.Warn($"[BREAK] step {f.Step} failed: {f.Error}");
-        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,1.5,j.BlastPos,j.HasBlast));
         Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
         Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
         Safe("debris",()=>SpawnDebris(j));
@@ -1354,7 +1461,7 @@ public sealed partial class Runtime
             }
         },BreakPipeline.SideOrder);
         foreach(var f in failed)Plugin.Warn($"[BREAK] side step {f.Step} failed: {f.Error}");
-        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
+        Safe("cannon support",()=>CheckCannonSupportAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,1.5,j.BlastPos,j.HasBlast));
         Safe("module/turret support",()=>CheckModulesAndTurretsAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
         Safe("addon plate support",()=>CheckAddonPlatesAfterPlateDamage(j.T,j.Vuid,j.Side,plateBroken:true,j.H.Pos,1.5,j.BlastPos,j.HasBlast));
         Safe("debris",()=>SpawnDebris(j));
@@ -1399,7 +1506,7 @@ public sealed partial class Runtime
             if(tr==null||tr.gameObject==go||!tr.name.Contains("ProjectileImpactMark"))continue;
             if(!tr.gameObject.activeSelf)continue;
             if(plate!=null){var l=plate.WorldToStructureSpace(tr.position);if(plan!.Geo!.Choose(new V3(l.x,l.y,l.z))!=side)continue;}
-            tr.gameObject.SetActive(false);hiddenDecals.Add(tr.gameObject);n++;
+            if(RetireImpactMark(tr))n++;
         }
         return n;
     }
@@ -1617,8 +1724,7 @@ public sealed partial class Runtime
         hideRecords.Clear();
         foreach(var pl in Plans.Values)SideOps.Restore(pl);
         Plans.Clear();
-        foreach(var g in hiddenDecals)try{if(g!=null)g.SetActive(true);}catch{}
-        hiddenDecals.Clear();sweeps.Clear();breakQueue.Clear();decalQueue.Clear();stats.Clear();led.Clear();attached.Clear();Blasts.Clear();ClearShockwaves();keepMeshes.Clear();keepCounts.Clear();torn.Clear();holeZoneDmg.Clear();solidBlockCache.Clear();BuilderPatches.SolidBlockVuids.Clear();holeSeq=0;wheelHideSeq=0;cannonHideSeq=0;moduleHideSeq=0;addonHideSeq=0;recentSimHits.Clear();recentPlatePenFrame.Clear();scanAt=0;checkLines=0;activeRoots.Clear();
+        sweeps.Clear();breakQueue.Clear();decalQueue.Clear();stats.Clear();led.Clear();attached.Clear();Blasts.Clear();ClearShockwaves();keepMeshes.Clear();keepCounts.Clear();torn.Clear();holeZoneDmg.Clear();solidBlockCache.Clear();BuilderPatches.SolidBlockVuids.Clear();holeSeq=0;wheelHideSeq=0;cannonHideSeq=0;moduleHideSeq=0;addonHideSeq=0;recentSimHits.Clear();recentPlatePenFrame.Clear();scanAt=0;checkLines=0;activeRoots.Clear();
         RecoupleTurretsOnReset();
         State.ClearAll();
         foreach(var t in tracked.Values)try{if(t.Handler!=null&&t.Model!=null)t.Model.remove_SimulationRan(t.Handler);}catch{}

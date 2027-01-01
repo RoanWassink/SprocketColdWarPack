@@ -99,6 +99,8 @@ internal sealed class VolumetricRenderer
     internal string SparkStatus{get;private set;}="not loaded";
     internal string WaveStatus{get;private set;}="not loaded";
     private PuffRenderer? puffs;
+    private Material? screenSource;
+    private PuffRenderer? screens;
     private SparkRenderer? sparks;
     private BlastWaveRenderer? waves;
     private readonly int maxPuffs,maxSparks,maxImpactVolumes;
@@ -303,6 +305,7 @@ internal sealed class VolumetricRenderer
         if(puffSource!=null&&puffSource.HasProperty("_SixWayA")&&puffSource.GetTexture("_SixWayA")!=null&&puffSource.GetTexture("_SixWayB")!=null&&puffSource.shader.isSupported)
         {
             puffs=new PuffRenderer(parent,puffSource,maxPuffs){Wind=PuffMath.Wind(windSpeed,windDirection),Opacity=DensityFactor,Tuning=tuning};
+            screenSource=puffSource;
             PuffStatus=$"{EffectMath.PuffShaderName}, two six-way arrays, pool {puffs.Capacity}, wind {windSpeed:F1} m/s @ {windDirection:F0} deg, smoke amount x{tuning.SmokeAmount:F2} size x{tuning.SmokeSize:F2} life x{tuning.SmokeLifetime:F2} brightness x{tuning.SmokeBrightness:F2}, dust x{tuning.DustAmount:F2}";
             SelfTest("load-puffs",true,PuffStatus+(LegacySmoke?" (LegacyVolumeSmoke=true: volume smoke kept as well)":""));
         }
@@ -431,7 +434,7 @@ internal sealed class VolumetricRenderer
         block.SetVector("_BoxMax",new Vector4(hi.x,hi.y,hi.z,0));
     }
     // Returns a short per-shot description for the log, or null when the shot was not drawn.
-    internal string? Emit(Vector3 origin,Quaternion rotation,float calibre,Transform? cannonTransform=null)
+    internal string? Emit(Vector3 origin,Quaternion rotation,float calibre,Transform? cannonTransform=null,float launcherLength=0)
     {
         if(!Ready||volumes==null||births.Length==0)return null;
         if(!float.IsFinite(origin.x)||!float.IsFinite(origin.y)||!float.IsFinite(origin.z)||!float.IsFinite(calibre))return null;
@@ -442,6 +445,17 @@ internal sealed class VolumetricRenderer
         if(camera==null)return null;
         var position=camera.transform.position;
         if((position-origin).sqrMagnitude>maxDistance*maxDistance)return null;
+        // Cold launch uses only lit smoke and dust. Do not book a cannon fire volume or light.
+        if(launcherLength>0)
+        {
+            var rear=origin-forward*launcherLength;
+            var size=EffectMath.Scale(calibre,ScaleFactor);
+            Vector3? groundAnchor=null;
+            if(DustEnabled && FindGround(rear-forward*(.38f*size),.38f*size,out var anchor,out _))
+                groundAnchor=anchor;
+            return puffs?.Emit(rear,-forward,up,size,groundAnchor,(position-origin).magnitude,origin)
+                ?? "launcher puffs unavailable";
+        }
         var slot=EffectMath.SelectSlot(births,active);
         if(active[slot])Plugin.Instance.Trace($"Volume slot {slot} recycled at age {Time.time-births[slot]:F2} s (pool of {Capacity} full; raise MaxVolumes to keep older smoke)");
         var volume=volumes[slot];
@@ -456,13 +470,15 @@ internal sealed class VolumetricRenderer
         anchorInfo[slot]=Plugin.Instance.Detailed.Value&&shots<40?AnchorInfo(origin,forward,cannonTransform):"";
         volume.Root.transform.position=origin;
         volume.Root.transform.rotation=Quaternion.LookRotation(forward,up);
-        volume.Root.transform.localScale=Vector3.one*scale;
-        volume.Block.SetFloat("_Age",.001f);
+        // Keep the flame along the bore. The stock effect already supplies
+        // the travelling forward jet, so the added volume forms its throat.
+        volume.Root.transform.localScale=new Vector3(.56f*scale,.56f*scale,1.08f*scale);
+        volume.Block.SetFloat("_Age",EffectMath.MuzzleSample(0));
         volume.Block.SetFloat("_Seed",seed);
         volume.Block.SetFloat("_Steps",Steps);
         volume.Block.SetFloat("_Density",density);
-        volume.Block.SetFloat("_FireStrength",EffectMath.HeavyFireStrength*Math.Max(1f,muzzleFireIntensity));
-        volume.Block.SetFloat("_FireLuminance",EffectMath.HeavyFireLuminance*muzzleFireIntensity);
+        volume.Block.SetFloat("_FireStrength",EffectMath.HeavyFireStrength*.09f*muzzleFireIntensity);
+        volume.Block.SetFloat("_FireLuminance",EffectMath.HeavyFireLuminance*.19f*muzzleFireIntensity);
         volume.Block.SetFloat("_CurlStrength",EffectMath.HeavyCurlStrength);
         volume.Block.SetColor("_SmokeColor",new Color(EffectMath.HeavySmokeR,EffectMath.HeavySmokeG,EffectMath.HeavySmokeB,1f));
         volume.Block.SetFloat("_Lifetime",VolumeLifetime);
@@ -532,14 +548,14 @@ internal sealed class VolumetricRenderer
             waves?.CancelNear(pos,now);
         }
         var vel=FiniteV(velocity)?velocity:Vector3.zero;
-        var norm=U(ImpactMath.ResolveOutwardAxis(N(normal),N(vel)));
+        var norm=U(kind==ImpactKind.Heat?ImpactMath.HeatOutwardAxis(N(normal),N(vel)):ImpactMath.ResolveOutwardAxis(N(normal),N(vel)));
         var scale=kind switch
         {
             ImpactKind.Era=>ImpactMath.EraScale(impactTuning.ScaleMultiplier),
             ImpactKind.Heat=>ImpactMath.HeatScale(calibreMm,impactTuning.ScaleMultiplier),
             ImpactKind.Hesh=>ImpactMath.HeshScale(calibreMm,impactTuning.ScaleMultiplier),
             ImpactKind.Aphe=>ImpactMath.ApheScale(calibreMm,impactTuning.ScaleMultiplier),
-            _=>ImpactMath.ImpactScale(calibreMm,impactTuning.ScaleMultiplier)
+            _=>ImpactMath.KineticScale(calibreMm,impactTuning.ScaleMultiplier,vel.magnitude)
         };
         var camDist=Mathf.Sqrt(delta.sqrMagnitude);
         var sparkLod=(camDist>750f?.2f:camDist>240f?.55f:1f)*cl.SparkMul;
@@ -549,6 +565,7 @@ internal sealed class VolumetricRenderer
         var sparkCount=0;var puffCount=0;var volSlot=-1;var lightSlot=-1;var lightDesc="off";
         if(kind is ImpactKind.Era or ImpactKind.Heat or ImpactKind.Hesh)
         {
+            if(kind==ImpactKind.Heat)pos+=norm*(.23f*scale);
             var rot=Quaternion.LookRotation(norm,Mathf.Abs(norm.y)<.9f?Vector3.up:Vector3.forward);
             var (life,diskRatio)=kind switch
             {
@@ -566,6 +583,7 @@ internal sealed class VolumetricRenderer
                 ImpactKind.Heat=>puffs.EmitHeat(pos,norm,scale,impactTuning.ExplosionFireballIntensity,camDist,cl.PuffMul),
                 _ =>puffs.EmitHesh(pos,norm,scale,impactTuning.ExplosionFireballIntensity,camDist,cl.PuffMul)
             };
+            if((kind is ImpactKind.Heat or ImpactKind.Hesh)&&(puffCount>0||volSlot>=0))BallisticsApiClient.ConfirmArmourVisual();
             if(cl.SpawnLight)lightDesc=EmitImpactLight(pos+norm*(.24f*scale),scale,kind,now,out lightSlot);
             cluster.SetSlots(cl.EntryIndex,volSlot,lightSlot);
         }
@@ -578,8 +596,9 @@ internal sealed class VolumetricRenderer
             if(cl.SpawnWave&&waves!=null&&camDist<=1000f)waves.EmitImpact(kind,pos,norm,scale,impactTuning.Shockwaves);
             if(impactTuning.Sparks&&sparks!=null)sparkCount=sparks.EmitImpact(kind,pos,norm,vel,scale,groundY,sparkLod);
             if(puffs!=null&&cl.PuffMul>0f)puffCount=isAphe
-                ?puffs.EmitArmourImpact(pos,norm,scale,false,camDist,cl.PuffMul)
+                ?puffs.EmitAphe(pos,scale,impactTuning.ExplosionFireballIntensity,camDist,cl.PuffMul)
                 :puffs.EmitExplosion(pos,norm,scale,impactTuning.ExplosionFireballIntensity,camDist,cl.PuffMul);
+            if(isAphe&&(puffCount>0||volSlot>=0))BallisticsApiClient.ConfirmArmourVisual();
             if(cl.SpawnLight)lightDesc=EmitImpactLight(pos+norm*(.35f*scale),scale,kind,now,out lightSlot);
             cluster.SetSlots(cl.EntryIndex,volSlot,lightSlot);
         }
@@ -590,7 +609,7 @@ internal sealed class VolumetricRenderer
         }
         else
         {
-            if(cl.SpawnWave&&waves!=null&&camDist<=850f)waves.EmitImpact(kind,pos,norm,scale,false);
+            if(cl.SpawnWave&&waves!=null)waves.EmitImpact(kind,pos,norm,scale,false);
             if(impactTuning.Sparks&&sparks!=null)sparkCount=sparks.EmitImpact(kind,pos,norm,vel,scale,groundY,sparkLod);
             if(puffs!=null&&cl.PuffMul>0f)puffCount=puffs.EmitArmourImpact(pos,norm,scale,kind==ImpactKind.Ricochet,camDist,cl.PuffMul);
             if(cl.SpawnLight)lightDesc=EmitImpactLight(pos+norm*.22f,scale,kind,now,out lightSlot);
@@ -718,6 +737,21 @@ internal sealed class VolumetricRenderer
         v.Root.SetActive(true);
         return $"{best:F1}m-below";
     }
+    internal bool DrawSmokeScreens(Vector4[] centers,Camera? camera)
+    {
+        if(camera==null || centers.Length==0)
+        {
+            screens?.Clear();
+            return false;
+        }
+        if(!Ready || screenSource==null || puffs==null || centers.Length>PuffMath.ScreenSlots)return false;
+        // A 25-second screen must never evict muzzle or impact particles.
+        screens??=new PuffRenderer(parent,screenSource)
+            {Wind=puffs.Wind,Tuning=puffs.Tuning};
+        screens.DrawScreens(centers,camera);
+        return true;
+    }
+
     internal void UpdateFrame(float now,Camera? camera)
     {
         if(!Ready||volumes==null)return;
@@ -726,7 +760,7 @@ internal sealed class VolumetricRenderer
         {
             if(!firstUpdatePending[i]||!active[i])continue;
             firstUpdatePending[i]=false;
-            if(anchorInfo[i].Length>0)Plugin.Instance.Trace($"Shot timing+anchor slot {i}: emit frame {emitFrame[i]} renders _Age=0.001; first update after {Time.frameCount-emitFrame[i]} frame(s) at age {now-births[i]:F3} s; {anchorInfo[i]}");
+            if(anchorInfo[i].Length>0)Plugin.Instance.Trace($"Shot timing+anchor slot {i}: emit frame {emitFrame[i]} renders _Age={EffectMath.MuzzleSample(0):F3}; first update after {Time.frameCount-emitFrame[i]} frame(s) at age {now-births[i]:F3} s; {anchorInfo[i]}");
         }
         UpdatePool(volumes,births,active,VolumeLifetime,now,camera,"Volume");
         if(explosions!=null)UpdateExplosionPool(now,camera);
@@ -740,7 +774,8 @@ internal sealed class VolumetricRenderer
                 if(!flashActive[i]||flashes[i]==null)continue;
                 var age=now-flashBirths[i];
                 var f=EffectMath.FlashCurve(age);
-                if(!float.IsFinite(age)||age<0||age>=EffectMath.FlashDuration||f<=0){flashActive[i]=false;flashes[i].intensity=0;flashes[i].enabled=false;continue;}
+                if(!EffectMath.Live(age,EffectMath.FlashDuration)){flashActive[i]=false;flashes[i].intensity=0;flashes[i].enabled=false;continue;}
+                if(age==0)continue;
                 flashes[i].intensity=flashPeak[i]*f;
             }
         if(impactFlashes!=null)
@@ -751,7 +786,8 @@ internal sealed class VolumetricRenderer
                 var k=impactFlashKind[i];
                 var dur=impactFlashDur[i]>0f?impactFlashDur[i]:ImpactMath.ExplosionFlashDuration;
                 var f=k==(byte)ImpactKind.Cookoff?ImpactMath.CookoffLightCurve(age):ImpactMath.TimedLightCurve(age,dur);
-                if(!float.IsFinite(age)||age<0||age>=dur||f<=0){impactFlashActive[i]=false;impactFlashes[i].intensity=0;impactFlashes[i].enabled=false;continue;}
+                if(!EffectMath.Live(age,dur)){impactFlashActive[i]=false;impactFlashes[i].intensity=0;impactFlashes[i].enabled=false;continue;}
+                if(age==0)continue;
                 impactFlashes[i].intensity=impactFlashPeak[i]*f;
             }
     }
@@ -765,7 +801,7 @@ internal sealed class VolumetricRenderer
             var v=explosions[i];
             var life=explosionLifetimes[i];
             var age=now-explosionBirths[i];
-            if(!float.IsFinite(age)||age<=0||age>=life){explosionActive[i]=false;v.Root.SetActive(false);continue;}
+            if(!EffectMath.Live(age,life)){explosionActive[i]=false;v.Root.SetActive(false);continue;}
             if(camera==null||(camera.transform.position-v.Root.transform.position).sqrMagnitude>maxDistSq){if(v.Root.activeSelf)v.Root.SetActive(false);continue;}
             if(!v.Root.activeSelf)v.Root.SetActive(true);
             v.Block.SetFloat("_Age",MathF.Max(age,.001f));
@@ -780,7 +816,7 @@ internal sealed class VolumetricRenderer
             if(!on[i])continue;
             var volume=pool[i];
             var age=now-born[i];
-            if(!float.IsFinite(age)||age<=0||age>=lifetime)
+            if(!EffectMath.Live(age,lifetime))
             {
                 on[i]=false;
                 volume.Root.SetActive(false);
@@ -799,14 +835,14 @@ internal sealed class VolumetricRenderer
                 continue;
             }
             if(!volume.Root.activeSelf)volume.Root.SetActive(true);
-            volume.Block.SetFloat("_Age",MathF.Max(age,.001f));
+            volume.Block.SetFloat("_Age",pool==volumes?EffectMath.MuzzleSample(age):MathF.Max(age,.001f));
             volume.Renderer.SetPropertyBlock(volume.Block);
         }
     }
     internal void Clear()
     {
         ClearPool(volumes,active,"Volume");ClearPool(dust,dustActive,"Dust");ClearPool(explosions,explosionActive,"Explosion");
-        puffs?.Clear();sparks?.Clear();waves?.Clear();dedup.Clear();cluster.Clear();
+        puffs?.Clear();screens?.Clear();sparks?.Clear();waves?.Clear();dedup.Clear();cluster.Clear();
         if(flashes!=null)for(var i=0;i<flashes.Length;i++){flashActive[i]=false;if(flashes[i]!=null){flashes[i].intensity=0;flashes[i].enabled=false;}}
         if(impactFlashes!=null)for(var i=0;i<impactFlashes.Length;i++){impactFlashActive[i]=false;if(impactFlashes[i]!=null){impactFlashes[i].intensity=0;impactFlashes[i].enabled=false;}}
     }
@@ -847,6 +883,7 @@ internal sealed class VolumetricRenderer
         }
         volumes=null;dust=null;explosions=null;
         DestroyFlashes();DestroyImpactFlashes();
+        screens?.Dispose();screens=null;screenSource=null;
         puffs?.Dispose();puffs=null;
         sparks?.Dispose();sparks=null;
         waves?.Dispose();waves=null;

@@ -18,7 +18,16 @@ internal static class RuntimeShellSelection
 {
     private const string LegacySaveKey = "sprocketApfsdsBeta";
     private const string SaveKey = "sprocketShellProfile";
-    private sealed record Selection(CannonBlueprint Blueprint, string ProfileId);
+    private const string RecoillessKey="sprocketRecoillessV1";
+    private sealed record Selection(CannonBlueprint Blueprint, string ProfileId,bool Recoilless=false);
+    private static bool Recoilless(CannonBlueprint blueprint)=>
+        Selections.TryGetValue(blueprint.Pointer,out var current)&&current.Recoilless;
+    internal static void SetRecoilless(CannonBlueprint blueprint,bool value)
+    {
+        if(Recoilless(blueprint)==value)return;
+        Selections[blueprint.Pointer]=new(blueprint,StoredSelection(blueprint)??ShellProfiles.Vanilla,value);
+        blueprint.MarkModified();
+    }
     private sealed record RegisteredDart(IProjectileTypeRegister Register, IProjectileType Type)
     {
         internal ArmourCatalogueSnapshot Armour {get;init;}=ArmourCatalogueSnapshot.Empty;
@@ -125,7 +134,7 @@ internal static class RuntimeShellSelection
     internal static void SetDesignSelection(CannonBlueprint blueprint,string profileId)
     {
         if(Selections.TryGetValue(blueprint.Pointer,out var current)&&current.ProfileId==profileId)return;
-        Selections[blueprint.Pointer]=new Selection(blueprint,profileId);
+        Selections[blueprint.Pointer]=new Selection(blueprint,profileId,current?.Recoilless??false);
     }
     private static ShellProfile? Profile(CannonBlueprint blueprint) => enabled.Value &&
         Selections.TryGetValue(blueprint.Pointer, out var selection)
@@ -149,7 +158,7 @@ internal static class RuntimeShellSelection
                 if(stored!=null&&!OrdinarySharesBlueprint(cannon))
                 {
                     // Existing native blueprint selection/save mechanism; once only.
-                    Selections[cannon.Blueprint.Pointer]=new(cannon.Blueprint,stored.Id);
+                    SetDesignSelection(cannon.Blueprint,stored.Id);
                     cannon.Blueprint.MarkModified();
                     Plugin.ModLog.LogInfo($"[ATGM launcher] DEFAULT cannon={cannon.VUID.Value} profile={stored.Id}; unselected/Vanilla migrated, existing custom choice retained.");
                 }
@@ -226,7 +235,7 @@ internal static class RuntimeShellSelection
                         // Validate before changing the saved selection.
                         if (index > 0) _ = ShellBalance.Calculate(blueprint.Caliber, blueprint.MuzzleVelocity,
                             blueprint.PenetratorConstant, available[index - 1]);
-                        Selections[blueprint.Pointer] = new(blueprint,
+                        SetDesignSelection(blueprint,
                             index == 0 ? ShellProfiles.Vanilla : available[index - 1].Id);
                         Plugin.ModLog.LogInfo($"[Shell Selection] Cannon {blueprint.Caliber}mm selected {CannonProfile(cannon)?.Id ?? ShellProfiles.Vanilla}; simulator selection is independent.");
                         blueprint.MarkModified();
@@ -246,6 +255,16 @@ internal static class RuntimeShellSelection
                 var importTip = new UITooltip { Header = "Import shell JSON", Body = "Import the optional modules.import.json file. If absent, synchronize current shells.json: rebuild edited profiles, preserve unchanged modular designs and draft-only IDs. Files change only on Save, with backups." };
                 ui.Button("Import shell JSON", DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>((Action)(() => RuntimeShellEditor.Import(() => { Refresh(cannon); __instance.RequestRedraw(); }, () => __instance.RequestRedraw(), cannon))), ref importTip);
                 if(RuntimeShellEditor.LastSaveMessage is {} saveMessage)ui.InfoField(saveMessage,2);
+                if(GameBuildGate.Hash==GameBuildGate.Build02572&&!RuntimeAtgmLauncher.IsLauncher(cannon))
+                {
+                    ui.ToggleField("Recoilless rifle",Recoilless(blueprint),Ui.BoolCallback(value=>Guard("Recoilless rifle",()=>
+                    {
+                        SetRecoilless(blueprint,value);
+                        __instance.RequestRedraw();
+                    })),"Applies to all guns sharing this design. Reduces recoil and vents smoke behind the breech. Missiles keep their own launch behaviour.");
+                    if(Recoilless(blueprint))
+                        ui.InfoField("Leave room behind the breech for the backblast. The plume is visual only.",2);
+                }
                 if(Profile(blueprint) is {} stored && !RuntimeShellEra.Allowed(stored,cannon.Vehicle))
                     ui.InfoField(RuntimeAtgmLauncher.IsLauncher(cannon)
                         ? "Saved shell profile unavailable in this era; firing disabled. Selection is retained."
@@ -264,23 +283,50 @@ internal static class RuntimeShellSelection
                     if(dart.CarrierDiameter>0)
                         ui.InfoField($"Carrier: {dart.CarrierDiameter * 1000:0.0} mm | {dart.CarrierMass:0.00} kg (flight and native drag)",2);
                     var selectedProfile=CannonProfile(cannon)!;
+                    if(DartPerformance.Supported(selectedProfile)&&ShellEditorPanel.UseKit)
+                    {
+                        var testTip=new UITooltip{Header="Test this dart",Body="Check speed, penetration and loader space. Compare two rounds in this cannon."};
+                        ui.Button("Test and compare darts",DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>((Action)(()=>
+                            ShellEditorPanel.TestDart(cannon,selectedProfile.Id,()=>{Refresh(cannon);__instance.RequestRedraw();},()=>__instance.RequestRedraw()))),ref testTip);
+                    }
                     var storage=ShellStorageGeometry.Calculate(blueprint.Caliber,cannon.ShellBlueprint.PropellantLength,selectedProfile.Settings);
                     ui.InfoField($"Loader fit: projectile {storage.ProjectileLengthMm:0} mm + charge {storage.PropellantLengthMm:0} mm | complete round {storage.CombinedLengthMm:0} mm",2);
                     if(ShellBalance.FlightEnabled(selectedProfile))
                         ui.InfoField($"ATGM: cruise {selectedProfile.Atgm!.FlightSpeed:0} m/s | {selectedProfile.Atgm.Acceleration:0} m/s² | {selectedProfile.Atgm.MaxTurnRate:0} deg/s | guidance {selectedProfile.Atgm.GuidanceMode} | flight hook {(RuntimeAtgm.Ready && RuntimeAtgm.Enabled ? "ready" : "unavailable")}",2);
-                    ui.InfoField(selectedProfile.Behavior=="he" ? $"{dart.Velocity:0} m/s | native HE power {ShellBalance.BlastPower(selectedProfile,blueprint.Caliber):0.0}" : selectedProfile.Behavior is "heat" or "hesh" or "atgm" or "atgm_gun" ? $"{dart.Velocity:0} m/s | {RuntimeShellEra.ChemicalBudget(selectedProfile,blueprint.Caliber,cannon.Vehicle):0} mm chemical proxy penetration" : $"{dart.Velocity:0} m/s | {pen:0} mm base RHA penetration", 2);
-                    if(selectedProfile.Behavior is "heat" or "hesh" or "atgm" or "atgm_gun")
-                        ui.InfoField(RuntimeShellEra.ChemicalDescription(selectedProfile,cannon.Vehicle),2);
-                    if(selectedProfile.Behavior == "aphe")
+                    var behavior=selectedProfile.Behavior;
+                    if(behavior is "heat" or "hesh" or "atgm" or "atgm_gun")
                     {
-                        var aphe=ApheRules.Effective(selectedProfile,RuntimeSpall.Aphe);
-                        var plan=ApheRules.Plan(blueprint.Caliber,RuntimeSpall.Settings.ApheSpallMultiplier/4.0,aphe);
-                        var fragPen=ApheRules.EstimateFragmentPenetrationMm(plan,dart.PenetratorConstant);
-                        ui.InfoField(FormattableString.Invariant($"APHE: fuse >= {aphe.FuseSensitivityRhaMm:0.#} mm RHA, delay {aphe.FuseDelayMeters:0.##} m | {plan.TotalCount} frags (~{fragPen:0} mm RHA, {aphe.ConeHalfAngleDegrees*2:0}°)"), 2);
+                        double mm=RuntimeShellEra.ChemicalBudget(selectedProfile,blueprint.Caliber,cannon.Vehicle);
+                        ui.InfoField($"{dart.Velocity:0} m/s  ·  {mm:0} mm equivalent steel",2);
+                        if(behavior=="hesh")
+                        {
+                            ui.InfoField("Explodes on the surface. Pieces can break off the back of the plate.",2);
+                            ui.InfoField($"A glancing hit can bounce at {RuntimeSpall.Hesh.MinAngleDegrees:0.#}° or more.",2);
+                        }
+                        else
+                        {
+                            ui.InfoField($"A narrow jet punches through armour. Debris spreads up to {selectedProfile.ConeHalfAngleDegrees:0.#}° either side.",2);
+                            ui.InfoField(selectedProfile.TandemPrecursorPenetrationMm>0?
+                                "The first charge strikes reactive armour before the main jet arrives.":
+                                "Spaced and reactive armour can disrupt the jet.",2);
+                        }
                     }
+                    else if(behavior=="he")ui.InfoField($"{dart.Velocity:0} m/s  ·  HE power {ShellBalance.BlastPower(selectedProfile,blueprint.Caliber):0.0}",2);
                     else
-                    ui.InfoField(selectedProfile.Behavior == "apfsds" ? "APFSDS: narrow cone | spall increases as remaining penetration falls"
-                        : selectedProfile.Behavior is "he" or "heat" or "hesh" or "atgm" or "atgm_gun" ? $"{selectedProfile.Behavior.ToUpperInvariant()}: impact effect" : $"Fragment damage: {dart.DamageMultiplier:P0} | no explosive filler", 2);
+                    {
+                        ui.InfoField($"{dart.Velocity:0} m/s  ·  {pen:0} mm steel at the muzzle",2);
+                        if(behavior=="aphe")
+                        {
+                            var aphe=ApheRules.Effective(selectedProfile,RuntimeSpall.Aphe);
+                            var plan=ApheRules.Plan(blueprint.Caliber,RuntimeSpall.Settings.ApheSpallMultiplier/4.0,aphe,dart.Mass);
+                            ui.InfoField($"Arms after {aphe.FuseSensitivityRhaMm:0.#} mm of equivalent steel. Delay distance {aphe.FuseDelayMeters:0.##} m.",2);
+                            ui.InfoField($"Up to {plan.TotalCount} casing fragments. Thin armour may leave the fuse unarmed.",2);
+                            var average=ApheRules.EstimateFragmentPenetrationMm(plan,dart.PenetratorConstant);
+                            ui.InfoField($"An average fragment can penetrate about {average:0} mm of steel.",2);
+                        }
+                        else if(behavior=="apfsds")ui.InfoField(selectedProfile.Dart!=null?"Detailed dart. The sabot falls away at the muzzle.":"Standard dart. Fragments spread in a narrow cone.",2);
+                        else ui.InfoField($"Fragment damage {dart.DamageMultiplier:P0}  ·  No explosive filler",2);
+                    }
                     }
                     catch(InvalidOperationException ex){ui.InfoField("Shell unavailable: "+ex.Message,2);}
                 }
@@ -429,6 +475,15 @@ internal static class RuntimeShellSelection
                         if(diagnostics.Value && after!=before)
                             Plugin.ModLog.LogInfo($"[Recoil] profile={profile.Id} projectile={fireInfo.ProjectileID} nativeChargeMinimum={after:0.0} previous={before:0.0}; terminal ballistics retained.");
                     }
+                    // Apply once to the finished firing impulse, including the native type.
+                    // Never edit shared charge data, projectile velocity or energy.
+                    if(GameBuildGate.Hash==GameBuildGate.Build02572&&enabled.Value&&Recoilless(cannon.Blueprint)&&
+                        !RuntimeAtgmLauncher.IsLauncher(cannon)&&!ShellBalance.FlightEnabled(actualRound.Profile)&&
+                        float.IsFinite(fireInfo.Impulse)&&fireInfo.Impulse>0)
+                    {
+                        fireInfo=new ProjectileFireInfo(fireInfo.ProjectileID,fireInfo.Impulse*.04f,fireInfo.KineticEnergy);
+                        RuntimeAtgmTrail.Vent(cannon);
+                    }
                 }
             }
             catch(Exception ex){Plugin.ModLog.LogWarning("[Recoil] Native firing output retained: "+ex.Message);}
@@ -437,11 +492,42 @@ internal static class RuntimeShellSelection
         {
             var tandemProjectile=__instance.pool[tandemIndex];
             if(ImpactProfiles.TryGetValue(tandemProjectile.Definition.Guid.ToString(),out var tandemProfile))
+            {
+                if(GameBuildGate.Hash==GameBuildGate.Build02572&&DartPerformance.Supported(tandemProfile.Profile))
+                {
+                    if(!ShellBalance.FlightEnabled(tandemProfile.Profile))
+                        Guard("Dart drag",()=>SetDartDrag(tandemProjectile.Definition));
+                    RuntimeAtgmTrail.TrackDart(__instance,tandemProjectile);
+                }
+                if(GameBuildGate.Hash==GameBuildGate.Build02572&&!ShellBalance.FlightEnabled(tandemProfile.Profile))
+                    RuntimeAtgmTrail.TrackShell(__instance,tandemProjectile,tandemProfile.Profile,tandemProfile.GunDiameter);
                 RuntimeTandem.Remember(__instance,tandemProjectile,tandemProfile.Profile);
+            }
         }
         if (!diagnostics.Value || !LaunchAccepted) return;
         var id = fireInfo.ProjectileID;
         Guard("Spawn diagnostics", () => LogSpawn(__instance, id));
+    }
+
+    // On 0.2.57.2 ProjectileInstance.Update reads the definition's dragConstant
+    // inline. Calibrate only our private definition before its first physics tick.
+    // A cached definition or a repeated launch must never multiply drag twice.
+    private static void SetDartDrag(ProjectileDefinition def)
+    {
+        const float speed=(float)DartDrag.ReferenceSpeed;
+        float original=def.dragConstant,force=def.CalculateDragForce(speed);
+        if(DartDrag.Calibrate(original,force,def.Diameter,def.Mass) is not {} next)
+        {Plugin.ModLog.LogWarning("[Dart drag] Invalid flight data. Kept the game's drag.");return;}
+        if(next==original)return;
+        try
+        {
+            def.dragConstant=next;
+            var actual=def.CalculateDragForce(speed);
+            if(DartDrag.Calibrate(next,actual,def.Diameter,def.Mass)!=next)
+                throw new InvalidOperationException("The game did not retain the corrected drag.");
+            Plugin.ModLog.LogInfo(FormattableString.Invariant($"[Dart drag] {def.Name} at {speed} m/s, drag {force:0.0} to {actual:0.0} N."));
+        }
+        catch{def.dragConstant=original;throw;}
     }
 
     private static void LogSpawn(ProjectileRegister register, int id)
@@ -455,6 +541,13 @@ internal static class RuntimeShellSelection
     }
 
     [HarmonyPrefix, HarmonyPatch(typeof(ArmourPiercingProjectileFunction), nameof(ArmourPiercingProjectileFunction.HitDamageModel))]
+    private static void ArmourImpact(ref ProjectileInstance projectile,ref ProjectileDamageModelHit __1,out ImpactState __state)
+    {
+        Impact(ref projectile,out __state);
+        RuntimeAtgmTrail.DartContact(projectile,__1);
+        RuntimeAtgmTrail.ShellContact(projectile);
+    }
+
     private static void Impact(ref ProjectileInstance projectile, out ImpactState __state)
     {
         __state = new(impactDamageFactor, scaledDamageCalls, false, RuntimeSpall.Impact);
@@ -538,6 +631,7 @@ internal static class RuntimeShellSelection
     {
         var id = Selections.TryGetValue(__instance.Pointer, out var selection) ? selection.ProfileId : ShellProfiles.Vanilla;
         info.AddValue(SaveKey, id);
+        if(selection?.Recoilless==true)info.AddValue(RecoillessKey,true);
         // Keep v0.5.0 able to open new saves as well.
         info.AddValue(LegacySaveKey, id == ShellProfiles.LegacyDart);
     }
@@ -549,11 +643,13 @@ internal static class RuntimeShellSelection
         {
             var hasValue = false;
             var hasLegacyValue = false;
+            var hasRecoilless=false;
             var copier = info.TryCast<BlueprintCopier>();
             if (copier != null)
             {
                 hasValue = copier.TryGetValue(SaveKey, out _);
                 hasLegacyValue = copier.TryGetValue(LegacySaveKey, out _);
+                hasRecoilless=copier.TryGetValue(RecoillessKey,out _);
             }
             else
             {
@@ -565,6 +661,7 @@ internal static class RuntimeShellSelection
                     {
                         if (entries.Name == SaveKey) hasValue = true;
                         if (entries.Name == LegacySaveKey) hasLegacyValue = true;
+                        if(entries.Name==RecoillessKey)hasRecoilless=true;
                     }
                 }
                 else Plugin.ModLog.LogWarning("[Ballistics] Unknown blueprint reader; using vanilla profile.");
@@ -573,7 +670,7 @@ internal static class RuntimeShellSelection
             var id = ShellProfiles.Resolve(requested, hasLegacyValue && info.GetBoolean(LegacySaveKey), profiles);
             if (requested != null && requested != id)
                 Plugin.ModLog.LogWarning($"[Shell Profiles] Missing saved profile '{requested}'; using vanilla ammunition.");
-            Selections[__instance.Pointer] = new(__instance, id);
+            Selections[__instance.Pointer] = new(__instance, id,hasRecoilless&&info.GetBoolean(RecoillessKey));
         });
     }
 
@@ -582,7 +679,7 @@ internal static class RuntimeShellSelection
     {
         var copy = __result.TryCast<CannonBlueprint>();
         if (copy != null && Selections.TryGetValue(__instance.Pointer, out var selection))
-            Selections[copy.Pointer] = new(copy, selection.ProfileId);
+            Selections[copy.Pointer] = new(copy, selection.ProfileId,selection.Recoilless);
     }
 }
 

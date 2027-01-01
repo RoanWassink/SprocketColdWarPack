@@ -10,7 +10,10 @@ internal sealed record CombatReportEvent(string Kind,string Stage,string Text,do
     public PaidMaterialPiece[]? PaidIntervals {get;init;}
 }
 /// <summary>One impact. <c>Target</c> is the blueprint name of the vehicle that was hit and <c>CrewTotal</c>/<c>CrewAlive</c> its crew after the shot (0.22.6B); all three are empty when the game did not say.</summary>
-internal sealed record CombatReportShot(int Number,string Direction,string Profile,double? SpeedMps,IReadOnlyList<CombatReportEvent> Events,int OmittedEvents=0,double? InitialPenetrationMm=null,string? Target=null,int? CrewTotal=null,int? CrewAlive=null,string? Shooter=null);
+internal sealed record CombatReportShot(int Number,string Direction,string Profile,double? SpeedMps,IReadOnlyList<CombatReportEvent> Events,int OmittedEvents=0,double? InitialPenetrationMm=null,string? Target=null,int? CrewTotal=null,int? CrewAlive=null,string? Shooter=null)
+{
+    public int? TargetStationMetres {get;init;}
+}
 internal sealed class CombatReportHistory
 {
     internal const int MaximumShots=128;

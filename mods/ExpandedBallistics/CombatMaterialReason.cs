@@ -107,6 +107,20 @@ internal static class CombatMaterialReason
 
 internal static class CombatReportMeasurement
 {
+    // Native intersections are not sorted. The block entry wins for its object.
+    // Other members use their nearest contact within this block.
+    internal static void RecordContact(Dictionary<int,(int Index,double Distance)> contacts,int entryIndex,
+        double start,double end,int objectIndex,int index,double distance)
+    {
+        if(!double.IsFinite(distance)||distance<start||distance>end)return;
+        if(contacts.TryGetValue(objectIndex,out var previous))
+        {
+            if(previous.Index==entryIndex||index!=entryIndex&&distance>=previous.Distance)return;
+        }
+        else if(contacts.Count>=32)return;
+        contacts[objectIndex]=(index,distance);
+    }
+
     internal static double? ActiveEraThickness(ModularCellSpec spec,int stage,double scaleY)
     {
         var metres=stage==1?spec.Stage1TopM-spec.Stage1BottomM:stage==2?spec.Stage2TopM-spec.Stage2BottomM:double.NaN;

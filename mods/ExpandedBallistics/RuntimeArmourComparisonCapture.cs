@@ -10,6 +10,7 @@ internal sealed record ArmourComparisonTarget(CompoundStructure Structure,IVehic
     ArmourCatalogueSnapshot Snapshot,string? Era,float ActualAngleDegrees)
 {
     internal ArmourComparisonSelectedInput? SelectedInput {get;init;}
+    internal bool ProjectileDependentComposites {get;init;}=RuntimeGroupedProtection.ProjectileDependentComposites;
     internal ArmourComparisonProbeResult? OrdinaryWholeModel {get;init;}
 }
 

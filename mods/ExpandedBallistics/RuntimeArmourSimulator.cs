@@ -77,6 +77,10 @@ internal static class RuntimeArmourSimulator
                 finally{DrawingShellChoice=previousDrawing;}
                 if(selected!=null)
                     ui.InfoField("Penetration is set by the simulator slider.",1);
+                if(selected?.Behavior=="apfsds")
+                    ui.InfoField(RuntimeGroupedProtection.ProjectileDependentComposites
+                        ?"Composites use the selected dart and the speed implied by the slider."
+                        :"Composites use the reference dart.",2);
                 if(selected?.Behavior is "heat" or "hesh" or "atgm" or "atgm_gun")
                     {
                     ui.InfoField(RuntimeShellEra.ChemicalDescription(selected,RuntimeShellEra.PreviewOwner(__instance.overlay)),2);
@@ -98,7 +102,8 @@ internal static class RuntimeArmourSimulator
         activeOverlay=__instance.overlay.TryCast<ArmourOverlay>();
         var owner=RuntimeShellEra.PreviewOwner(activeOverlay,requireActive:true);
         var selected=owner==null?null:Selected(activeOverlay);
-        var id=(selected?.Id??ShellProfiles.Vanilla)+":"+RuntimeShellEra.PreviewSignature(activeOverlay);
+        var id=(selected?.Id??ShellProfiles.Vanilla)+":"+RuntimeShellEra.PreviewSignature(activeOverlay)
+            +(RuntimeGroupedProtection.ProjectileDependentComposites?":impact":":reference");
         if(!LastChoices.TryGetValue(__instance.Pointer,out var last)||last!=id){__instance.Clear();LastChoices[__instance.Pointer]=id;}
         var era=RuntimeShellEra.Era(owner);
         RuntimeSpall.Impact=selected==null?null:new(){ProfileId=selected.Id,Profile=selected,ThreatClass=selected.ThreatClass,GunDiameter=activeOverlay!.Calibre*.001f,FiringEra=era,ChemicalBudget=RuntimeShellEra.ChemicalBudget(selected,activeOverlay.Calibre,owner)};

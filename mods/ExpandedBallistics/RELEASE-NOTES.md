@@ -1,5 +1,30 @@
 # Expanded Ballistics
 
+## Cold War Pack v1.6.0
+
+### FEATURE
+- Build your own APFSDS darts in **Detailed** mode: pick the penetrator material, rod length, diameter and sabot weight without affecting your existing shells.
+- Open **Test a dart** in the shell editor to compare two rounds head-to-head in the same cannon. Check whether a longer penetrator still fits your autoloader or ammo rack, see how velocity and penetration hold up out to 3,000 m, and shoot both against custom armour layouts at any angle.
+- Composite layers inside a **Solid block** can now stack as flat parallel sheets (for angled turret cheeks and add-on wedges) or curve with a cast turret. Pick which face counts as the front and use the amber layer in the cutaway preview to check the stack direction before building.
+- Toggle **Recoilless rifle** on a cannon to cut recoil on light vehicles and weapon carriers. With Visual Effects installed, firing also blasts flame and smoke out behind the breech (visual only, so you won't cook your own crew or hull, though you'll want to leave room behind the gun).
+- Turn **Sandbox Flat** into a 3,000 m firing range: line up target copies of your tank at a single distance or across all seven range markers from 100 m to 3,000 m, or pick **Ammunition tests** to shoot against steel, composite arrays and three different carousel loadouts using whichever blueprints you choose.
+
+### Improvement
+- APFSDS and APDS rounds now shed their sabot petals as they clear the muzzle, and rounds fly with their actual shape in the air, matching the exact length and diameter of your custom darts.
+- Track darts downrange with a tracer and spot long-range hits by their impact flash and dust kick-up; both effects can be toggled separately.
+- The shell selector now describes what each round does on impact, and the editor illustrates how an APHE fuse, a HEAT jet and a HESH squash head work through armour.
+- Combat reports now record range, impact velocity and remaining penetration step by step. Click any numbered layer to see what happened inside, with your latest report saved automatically in the background.
+- External ATGM launchers have a more detailed cradle and launch canister, kicking off with an ignition flash and pulsing motor exhaust when fired.
+
+### Balance
+- Darts lose speed downrange based on their mass and diameter, using the exact same drag model in flight as in the editor's range preview.
+- Penetrators erode as they punch through armour: layer orientation matters, and angled composite arrays can yaw, bend or snap a damaged dart before it reaches the backing plate. Empty air gaps and overlapping freeform geometry no longer add phantom armour thickness.
+- APHE bursts now throw both a wide spray of light splinters and heavy casing chunks. Spaced plates strip away more spall from a HEAT jet with each plate crossed, and HESH scabs lethal spall off the inside of the armour into the fighting compartment, limited by how much steel is actually there to break loose.
+
+### BUG FIX
+- When a nearly spent dart embeds itself in the steel backing plate behind composite armour, the combat report now finishes cleanly with “Stopped by backing plate” instead of listing phantom internal bounces.
+- The ammunition test range now waits for guns to chamber their first round before setting custom carousel ammo counts.
+
 ## 0.22.120 (Army-Green Unpainted ERA Surface)
 
 - **Updated placeable ERA procedural surface (`EraSurfaceTextureData.cs`, `tests/Feat022114EraSurfaceTests.cs`):**

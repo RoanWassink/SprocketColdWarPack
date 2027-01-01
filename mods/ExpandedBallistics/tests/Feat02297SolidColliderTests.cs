@@ -11,6 +11,18 @@ namespace SprocketExpandedBallistics;
 /// </summary>
 internal static class Feat02297SolidColliderTests
 {
+    // Keep the 48 pre-range declarations under the old guard. Verify each
+    // sandbox declaration separately so a removed hook cannot mask a new one.
+    internal static bool ExpectedHooks(string root,int total)
+    {
+        var range=File.ReadLines(Path.Combine(root,"RuntimeSandboxRange.cs"))
+            .Where(s=>s.Contains("[HarmonyPatch",StringComparison.Ordinal)).Select(s=>s.Trim()).OrderBy(s=>s,StringComparer.Ordinal);
+        return total==48+3&&range.SequenceEqual(new[]{
+            "[HarmonyPatch(typeof(MissionScenarioGameState),nameof(MissionScenarioGameState.Exit)),HarmonyPrefix]",
+            "[HarmonyPatch(typeof(StageVehicleSpawnEvent),nameof(StageVehicleSpawnEvent.GetSpawnInstances)),HarmonyPostfix,HarmonyPriority(Priority.Last)]",
+            "[HarmonyPatch(typeof(StageVehicleSpawnEvent),nameof(StageVehicleSpawnEvent.StageReset)),HarmonyPostfix]"
+        });
+    }
     private readonly record struct RayHit(double T,bool Enter,bool Exit);
 
     private static string F(double v,string fmt="0.###")=>v.ToString(fmt,CultureInfo.InvariantCulture);
@@ -392,7 +404,7 @@ internal static class Feat02297SolidColliderTests
             int hooks=Directory.EnumerateFiles(root,"*.cs",SearchOption.AllDirectories)
                 .Where(f=>{var r=f.Replace('\\','/');return !r.Contains("/tests/")&&!r.Contains("/bin/")&&!r.Contains("/obj/");})
                 .Sum(f=>File.ReadLines(f).Count(l=>l.Contains("[HarmonyPatch",StringComparison.Ordinal)));
-            Check(hooks==48,"9 total [HarmonyPatch lines in non-test sources is "+hooks+" (expected 48)");
+            Check(ExpectedHooks(root,hooks),"9 total [HarmonyPatch lines in non-test sources is "+hooks+" (expected 48 plus three known sandbox hooks)");
         }
 
         Console.WriteLine($"FEAT97: {checks} checks, {failures} failures");

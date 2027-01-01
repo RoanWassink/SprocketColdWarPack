@@ -47,9 +47,11 @@ public sealed partial class Runtime
         activeRoots.Clear();
         foreach(var t in tracked.Values)activeRoots.Add(t.Root);
 
-        int n=shockwaveQueue.Count;
-        List<ShockwaveStep>? due=null;
-        for(int i=n-1;i>=0;i--)
+        // Keep due effects in submission order, but don't drain a whole backlog
+        // in one frame after a slow impact. Direct hits still run synchronously.
+        long start=Stopwatch.GetTimestamp();
+        double budgetMs=DentQueuePolicy.FrameBudget(Plugin.Instance.DentFrameBudgetMs.Value);
+        for(int i=0;i<shockwaveQueue.Count;)
         {
             var s=shockwaveQueue[i];
             if(s.Root!=0&&!activeRoots.Contains(s.Root))
@@ -57,16 +59,11 @@ public sealed partial class Runtime
                 shockwaveQueue.RemoveAt(i);
                 continue;
             }
-            if(shockSimTime>=s.ExecuteAt)
-            {
-                due??=new List<ShockwaveStep>();
-                due.Add(s);
-                shockwaveQueue.RemoveAt(i);
-            }
+            if(shockSimTime<s.ExecuteAt){i++;continue;}
+            shockwaveQueue.RemoveAt(i);
+            Safe("shockwave step",s.Run);
+            if(Ms(start,Stopwatch.GetTimestamp())>=budgetMs)break;
         }
-        if(due==null)return;
-        for(int i=due.Count-1;i>=0;i--)
-            Safe("shockwave step",due[i].Run);
     }
 
     private void ClearShockwaves(long? onlyRoot=null)
@@ -453,8 +450,7 @@ public sealed partial class Runtime
                 foreach(var tr in go.GetComponentsInChildren<Transform>(true))
                 {
                     if(tr==null||tr.gameObject==go||!tr.name.Contains("ProjectileImpactMark")||!tr.gameObject.activeSelf)continue;
-                    tr.gameObject.SetActive(false);
-                    hiddenDecals.Add(tr.gameObject);
+                    RetireImpactMark(tr);
                 }
             }
         }catch{}
@@ -489,7 +485,7 @@ public sealed partial class Runtime
             Safe("addon attached",()=>HideAttached(attJob,root));
             foreach(int av in attJob.HiddenAttachedVuids)RemovePartArmourInPlace(t,root,av);
         }
-        Safe("addon cannon support",()=>CheckCannonSupportAfterPlateDamage(t,vuid,PlateSide.Whole,plateBroken:true,blastPos,1.5,blastPos,hasBlast));
+        Safe("addon cannon support",()=>CheckCannonSupportAfterPlateDamage(t,vuid,PlateSide.Whole,plateBroken:true,1.5,blastPos,hasBlast));
         Safe("addon module support",()=>CheckModulesAndTurretsAfterPlateDamage(t,vuid,PlateSide.Whole,plateBroken:true,blastPos,1.5,blastPos,hasBlast));
         Safe("addon cascade",()=>CheckAddonPlatesAfterPlateDamage(t,vuid,PlateSide.Whole,plateBroken:true,blastPos,1.5,blastPos,hasBlast,depth+1));
 

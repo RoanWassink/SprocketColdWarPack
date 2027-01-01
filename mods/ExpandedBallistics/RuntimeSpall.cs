@@ -256,7 +256,7 @@ internal static class RuntimeSpall
             var aphe=EffectiveAphe(context);
             var calibre=context.GunDiameter>0?context.GunDiameter*1000.0:parent.diameter*1000.0;
             var tuning=Settings.ApheSpallMultiplier/4.0;
-            var plan=ApheRules.Plan(calibre,tuning,aphe);
+            var plan=ApheRules.Plan(calibre,tuning,aphe,context.Geometry?.MassKg);
             var batches=ApheRules.BatchCounts(plan.TotalCount);
             var axis=parent.direction.sqrMagnitude>1e-6f?parent.direction.normalized:UnityEngine.Vector3.forward;
             var detPoint=parent.spawnPoint+axis*(float)detOffsetM;
@@ -330,6 +330,9 @@ internal static class RuntimeSpall
                 var (velDir,velSpeed)=ApheRules.CombineVelocity(local,plan.FragmentSpeedMetersPerSecond,shellSpeed,aphe.ForwardMomentumBlend);
                 var worldDir=(axis*velDir.Z+tangent*velDir.X+bitangent*velDir.Y).normalized;
                 var frag=sim.fragments[idx];
+                var pieceMass=ApheRules.PieceMass(plan,i,spawned);
+                frag.mass=(float)pieceMass;
+                frag.diameter=(float)Math.Cbrt(6*pieceMass/(Math.PI*ApheRules.SteelDensity));
                 frag.spawnPoint=detPoint;
                 frag.direction=worldDir;
                 frag.speed=velSpeed;
@@ -845,15 +848,26 @@ internal static class RuntimeSpall
                     context.HeatBurstCounts.TryGetValue(simulation.Pointer,out var priorHeat);
                     count=ShellBalance.HeatBurstTarget(rawCount,priorHeat);
                     if(count<=0)return false;
+                    o.volume*=(float)ShellBalance.JetDebrisFraction(priorHeat);
                 }
                 else count=Math.Clamp(rawCount,4,32);
                 // 0.22.78 HESH begin
-                if(context.Behavior=="hesh"&&HeshRules.ScabApplies(Hesh,(ushort)parent.flags)){var scab=HeshRules.Scab(calibre,tuning,Hesh);o.volume=(float)scab.VolumeM3;count=scab.Count;}
+                if(context.Behavior=="hesh"&&HeshRules.ScabApplies(Hesh,(ushort)parent.flags))
+                {
+                    var scab=HeshRules.Scab(calibre,tuning,Hesh,RuntimeArmourResponses.ScabThickness(simulation,o.parentIndex));
+                    o.volume=(float)scab.VolumeM3;count=scab.Count;
+                }
                 // 0.22.78 HESH end
                 o.crossectionalArea=(float)(o.spallFactor*count);
                 o.speed=(float)ShellBalance.PayloadFragmentSpeed(context.Behavior,calibre,o.speed);
                 if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo($"[Payload burst] {context.Behavior} targetCount={count:0} fragmentSpeed={o.speed:0}m/s volume={o.volume:0.000000}m3");
-                apheAxis=context.Behavior=="heat" ? o.direction.normalized : o.planeNormal.sqrMagnitude>.5f?o.planeNormal.normalized:o.direction.normalized;
+                var axis=o.direction.normalized;
+                if(context.Behavior=="hesh"&&o.planeNormal.sqrMagnitude>.5f)
+                {
+                    var normal=o.planeNormal.normalized;
+                    axis=UnityEngine.Vector3.Dot(normal,axis)<0?-normal:normal;
+                }
+                apheAxis=axis;
                 __state=__state with {Custom=true,Aphe=true,ParentIndex=o.parentIndex,
                     ExplosionPosition=context.LiveImpact?simulation.SimToWorldSpacePoint(o.spawnPoint):default};
             }
@@ -909,7 +923,7 @@ internal static class RuntimeSpall
         if(count>0&&__state.Aphe&&__state.ParentIndex>=0&&Impact?.Behavior=="he")HeFragmentsDone(simulation,__state.ParentIndex,count);
         // 0.22.86 HE end
         if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo($"[Spall] {Impact?.Behavior} spawned={count}; calibre={(Impact?.GunDiameter??0)*1000:0}mm");
-        if(__state.Aphe && count>0 && Impact is {LiveImpact:true,ExplosionPending:false} context)
+        if(__state.Aphe && count>0 && Impact is {LiveImpact:true,ExplosionPending:false} context&&context.Behavior is not ("heat" or "hesh"))
         {
             context.ExplosionPosition=__state.ExplosionPosition;
             context.ExplosionPending=true;

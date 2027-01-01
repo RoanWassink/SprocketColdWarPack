@@ -27,10 +27,16 @@ internal static class ShellBalance
     internal static double ChemicalPenetration(ShellProfile p,double calibreMm) => Math.Clamp(p.ChemicalPenetrationMm*Ratio(calibreMm)*100/p.ReferenceCalibreMm,1,2000);
     internal static bool SuppressPayloadBurst(string behavior,bool original,bool alreadyBurst) => alreadyBurst && (behavior!="heat" || !original);
     internal const int MaxHeatPayloadBursts=3;
+    // Keep the material thrown off by successive exits in step with the
+    // smaller fragment batches. Otherwise each later piece gets heavier.
+    internal static double JetDebrisFraction(int priorBursts)=>priorBursts switch
+    {
+        0=>1,1=>.5,2=>.25,_=>0
+    };
     internal static double HeatBurstTarget(double baseTarget,int priorBursts)
     {
         if(!double.IsFinite(baseTarget)||baseTarget<=0||priorBursts<0||priorBursts>=MaxHeatPayloadBursts)return 0;
-        var scale=priorBursts switch{0=>1.0,1=>0.5,_=>0.25};
+        var scale=JetDebrisFraction(priorBursts);
         var cap=priorBursts switch{0=>32.0,1=>16.0,_=>8.0};
         return Math.Clamp(Math.Round(baseTarget*scale),4,cap);
     }
@@ -63,7 +69,7 @@ internal static class ShellBalance
     }
     internal static DartBallistics Calculate(double calibreMm,double vanillaVelocity,ushort vanillaK,ShellProfile p)
     {
-        var result=ShellBallistics.Calculate(calibreMm,vanillaVelocity,vanillaK,BallisticSettings(p));
+        var result=ShellBallistics.Calculate(calibreMm,vanillaVelocity,vanillaK,BallisticSettings(p),p.Dart?.SabotMassPercent??0);
         if(Powered(p) && p.Atgm is {} flight) result=result with {Velocity=(float)AtgmGuidance.InitialSpeed(flight,vanillaVelocity)};
         // One initial native K budget; no refill or repeated cap after armour/ERA traversal.
         var referenceVelocity=Powered(p) && p.Atgm is {} motor ? Math.Max(result.Velocity,motor.FlightSpeed) : result.Velocity;
@@ -145,13 +151,22 @@ internal static class HeshRules
     internal static HeshSurfaceResult Surface<T>(T fragments,int index,int countBefore,double angleDegrees,double minAngleDegrees) where T:IHeshFragments
     {
         if(!(minAngleDegrees>HeshSettings.NativeRicochetDegrees)||!double.IsFinite(angleDegrees)||angleDegrees>=minAngleDegrees)return default;
+        return ArrestDeflection(fragments,index,countBefore);
+    }
+
+    // Shared by HESH and spent APFSDS. Leave every spall fragment untouched.
+    internal static HeshSurfaceResult ArrestDeflection<T>(T fragments,int index,int countBefore,bool spentDart=false) where T:IHeshFragments
+    {
         if(index<0||index>=fragments.Count)return default;
         var flags=fragments.Flags(index);
         if((flags&Original)==0||(flags&(Killed|Embedded|Penetrated))!=0||(flags&Deflected)==0)return default;
         int stopped=0;
         for(int i=Math.Max(0,countBefore);i<fragments.Count;i++)
         {
-            if(i==index||fragments.Parent(i)!=index||(fragments.Flags(i)&Original)==0)continue;
+            // A single native step can emit both a gouge and a reflected core.
+            // The latter can point to index+1 instead of the actual gouge slot.
+            // For a spent dart arrest all new core pieces from this step only.
+            if(i==index||(!spentDart&&fragments.Parent(i)!=index)||(fragments.Flags(i)&Original)==0)continue;
             fragments.Stop(i);stopped++;
         }
         fragments.SetFlags(index,(ushort)((flags&~Deflected)|Embedded));
@@ -169,11 +184,15 @@ internal static class HeshRules
     /// <summary>Count as in 0.22.77 (48 at 100 mm x (calibre/100)^1.5 x profile tuning, 4..32; the game rounds up and caps at 32); total mass =
     /// scabMassKgAt100mm x (calibre/100)^scabCalibreExponent x tuning, as steel volume (the plate's own density gives the mass). Once the count is
     /// at its cap the mass per fragment grows.</summary>
-    internal static HeshScab Scab(double calibreMm,double tuning,HeshSettings settings)
+    internal static HeshScab Scab(double calibreMm,double tuning,HeshSettings settings,double? normalMm=null)
     {
         var ratio=ShellBalance.Ratio(calibreMm);
         var count=Math.Clamp(ShellBalance.FragmentTarget("hesh",calibreMm)*tuning,4,32);
         var mass=settings.ScabMassKgAt100Mm*Math.Pow(ratio,settings.ScabCalibreExponent)*tuning;
+        // Gameplay ceiling: at most the plate material inside a circular patch
+        // of radius one calibre. Use normal thickness, not the longer oblique path.
+        if(normalMm is >0&&double.IsFinite(normalMm.Value))
+            mass=Math.Min(mass,SteelDensity*Math.PI*calibreMm*calibreMm*normalMm.Value*1e-9);
         return new(count,mass/SteelDensity,mass,mass/NativeCount(count));
     }
     /// <summary>The fragment count of a burst as the game makes it: ceil(area / spallFactor), at most 32.</summary>

@@ -47,8 +47,9 @@ public static class TerrainMath
     public const float MaxPassableSlopeDeg = 25f;
     public const float GunPitchMarginDeg = 0.5f;
     public const float LowerHullSampleHeightM = 0.75f;
-    public const float TargetHullSampleHeightM = 1.30f;
-    public const float TargetTurretSampleHeightM = 1.85f;
+    public const float TargetHullSampleHeightM = 1.15f;
+    public const float TargetTurretSampleHeightM = 1.55f;
+    public const float DuneCrestClearanceMarginM = 0.24f;
     public const float MaxWheeledLegTurnDeg = 42f; // strictly <= 45 deg after float tolerance
     public const float MinRelocationDistanceM = 14f;
 
@@ -407,6 +408,41 @@ public static class TerrainMath
             return false;
 
         return true;
+    }
+
+    /// <summary>
+    /// Enforces a vertical clearance margin over shooter-side and mid-flight terrain crests
+    /// (first 85% of range) so shells and ATGMs do not skim into rounded sand dunes, while
+    /// still permitting shots against distant hull-down enemies peeking behind cover near them (&gt; 85%).
+    /// </summary>
+    public static bool IsCrestMarginTerrainBlocker(
+        bool isTerrainCollider,
+        float hitDistance,
+        float totalRayDistance)
+    {
+        if (!isTerrainCollider || !float.IsFinite(hitDistance) || !float.IsFinite(totalRayDistance))
+            return false;
+
+        var maxCheckDist = MathF.Min(totalRayDistance - 3.0f, totalRayDistance * 0.85f);
+        return maxCheckDist > 0.6f && hitDistance >= 0.35f && hitDistance <= maxCheckDist;
+    }
+
+    /// <summary>
+    /// Allows falling back from hull-center LOS (1.15 m) to turret LOS (1.55 m) ONLY when the
+    /// hull-center ray was blocked near the target (&gt; 75% of range, i.e. the enemy is hull-down).
+    /// When terrain on the shooter's side or mid-map (&lt;= 75% of range) blocks center-of-mass aim,
+    /// turret-only grazing is rejected because native GunLayerAI aims near center of mass and hits the dune.
+    /// </summary>
+    public static bool CanUseTurretOnlyAimHeight(
+        float nearestHullBlockerDistance,
+        float totalRayDistance,
+        bool turretRayClear)
+    {
+        if (!turretRayClear || !float.IsFinite(totalRayDistance) || totalRayDistance <= 1f)
+            return false;
+
+        return float.IsFinite(nearestHullBlockerDistance)
+            && nearestHullBlockerDistance > MathF.Max(8f, totalRayDistance * 0.75f);
     }
 
     private static Vector2 NormalizeOrFallback(Vector2 v, Vector2 fallback)

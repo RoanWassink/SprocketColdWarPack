@@ -4,7 +4,7 @@
 
 | Sprocket version | Download | If you also play Expedition |
 |---|---|---|
-| **0.2.57.2** (Steam build 27481855) | [Cold War Pack v1.5.2](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.2) | [Expedition v0.6.8](https://github.com/RoanWassink/SprocketExpedition/releases/tag/v0.6.8) |
+| **0.2.57.2** (Steam build 27481855) | [Cold War Pack v1.6.0](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.6.0) | [Expedition v0.6.8](https://github.com/RoanWassink/SprocketExpedition/releases/tag/v0.6.8) |
 | **0.2.56.3** (Steam build 26757044) | [Cold War Pack v1.5.1](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.1) | [Expedition v0.6.7](https://github.com/RoanWassink/SprocketExpedition/releases/tag/v0.6.7) |
 
 Use the matching pair if you install both mods. They share AI Orders, UI Kit and Keybinds. Installing an older ZIP last can overwrite the updated files.
@@ -20,6 +20,10 @@ The mods work on their own, but they are made to be installed together as one pa
 ![Armour cassettes (ERA) you can place on a tank](docs/img/era-cassettes.png)
 
 > Each mod has its own page in the `mods` folder. If something does not work, please open an issue with your game version, pack version, what you were doing and a copy of `BepInEx\LogOutput.log` with personal information removed.
+
+## New in v1.6.0
+
+Design an APFSDS dart, compare it with another round and try both against your own tank at up to 3,000 m. You can also build a layered turret, set your starting zoom and customise smoke salvos. [See the changes for each mod](CHANGELOG.md).
 
 ## What is in the pack
 
@@ -86,7 +90,7 @@ The cassette composer builds armour packages layer by layer and shows how well t
 - **Engine Expansion.** Diesel and gas turbine engines, a smaller gearbox, and a power pack that fits engine and gearbox as one block.
 - **Freeform Fuel Tank.** A shapeable freeform fuel tank you can sculpt with the designer's freeform mesh tools, with capacity and mass calculated from the enclosed volume.
 - **Wheeled Vehicles.** Real 4x4, 6x4, 6x6, 8x4, 8x8 and 10x10 wheeled chassis presets, air-tyre wheels, per-axle drive and front/rear steering, Ackermann steering geometry, tuned wheel suspension, and soft rubber tyre audio.
-- **Smoke Launchers.** A bank of three smoke tubes, fired with one key.
+- **Smoke Launchers.** Arrange one to eight tubes per bank, set their angles and firing order, and launch a smoke screen with one key.
 
 ![Air-tyre wheels and suspension under the hull](docs/img/wheeled-vehicles-tyres.jpg)
 
@@ -155,13 +159,13 @@ Every mod has a folder in [`mods`](mods) with its own page: what it does, its se
 | [Engine Expansion](mods/EngineExpansion) | 0.7.4 | Diesel and gas turbine engines, power pack |
 | [Freeform Fuel Tank](mods/FreeformFuelTank) | 0.1.4 | Shapeable freeform fuel tank with automatic volume & mass |
 | [Wheeled Vehicles](mods/WheeledVehicles) | 0.4.3 | Real 4x4 to 10x10 wheeled chassis, per-axle steering & air-tyre wheels |
-| [Smoke Launchers](mods/SmokeLaunchers) | 0.2.5 | Smoke launcher bank |
+| [Smoke Launchers](mods/SmokeLaunchers) | 0.3.0 | Smoke launcher bank |
 | [Telescopic Mast](mods/TelescopicMast) | 0.9.10 | Mast, hinge, turntable, signal editor |
 | [Emitter](mods/Emitter) | 0.1.3 | Ejected shell casings |
 | [Cupolas](mods/Cupolas) | 0.1.1 | Modern commander's cupolas and T-90A driver hatch |
 | [Floppy Parts](mods/FloppyParts) | 0.3.10 | Cloth, rubber and hinged plate motion + custom plate materials |
 | [Visual Effects](mods/VisualEffects) | 0.5.4 | Muzzle blast, smoke, lamps |
-| [Tactical AI](mods/TacticalAI) | 0.1.5 | Role-aware AI tank combat tactics & ammo adaptation |
+| [Tactical AI](mods/TacticalAI) | 0.1.6 | Role-aware AI tank combat tactics & ammo adaptation |
 | [AI Orders](mods/AIOrders) | 0.5.4 | Orders and map for AI allies |
 | [Cold War Expansion Pack](mods/ColdWarExpansionPack) | 0.2.0 | Three Cold War eras |
 | [Keybinds](mods/Keybinds) | 0.1.10 | Key menu for all mods |
@@ -173,7 +177,7 @@ Some mods need others to work: Thermal Sight, Hydropneumatic, Smoke Launchers, T
 ## How to install
 
 1. **Install the mod loader.** The pack runs on BepInEx 6. Use the **Sprocket Mod Loader** by Hans21223, which installs the right BepInEx version with a fix for Sprocket: <https://github.com/Hans21223/Sprocket-Mod-Loader>. The "Easy install" with the Mod Manager is the simplest way. It is a separate project and not part of this pack. Start the game once afterwards, so it can set itself up. The first start takes a while.
-2. **Install the pack.** Close the game and back up your edited settings in `BepInEx\config`. For Sprocket 0.2.57.2, download `SprocketColdWarPack-v1.5.2.zip` from [Releases](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.5.2) and extract it into the folder with `Sprocket.exe`. Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
+2. **Install the pack.** Close the game and back up `BepInEx\config` and any custom thermal profiles. Keep a copy of your armour presets before merging folders. For Sprocket 0.2.57.2, download `SprocketColdWarPack-v1.6.0.zip` from [Releases](https://github.com/RoanWassink/SprocketColdWarPack/releases/tag/v1.6.0) and extract it into the folder with `Sprocket.exe`. Merge it with the existing `BepInEx` and `Sprocket_Data` folders.
 3. **Start the game.** Settings are in the folder `BepInEx\config`. They are created at the first start. The mods that need keys do not choose them for you: set your own in the game's Settings screen, under Controls.
 
 To remove a mod, delete its `SprocketXxx` folder in `BepInEx\plugins`. If you update by extracting a newer zip over an older one, your edited settings files are overwritten, so keep a copy.

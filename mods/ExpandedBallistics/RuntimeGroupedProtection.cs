@@ -9,11 +9,14 @@ namespace SprocketExpandedBallistics;
 #if !EB_PURE_SOLID_MARK
 internal static class RuntimeGroupedProtection
 {
+    internal static bool ProjectileDependentComposites {get;private set;}=true;
     internal static void Configure(ConfigFile config)
     {
         var mode=config.Bind("Protection","GroupedBlockMode",GroupedBlockMode.PerInterval,"PerInterval charges confirmed own material intervals once per penetrator line. Legacy retains 0.22.46 grouped-block behaviour.");
         var scale=config.Bind("Protection","CompositeProtectionScale",1d,new ConfigDescription("Global non-negative factor multiplier for cassette/composer materials only. 1 preserves the authored calibration.",new AcceptableValueRange<double>(0.1,3.0)));
-        void Refresh(){GroupedProtection.Mode=mode.Value;GroupedProtection.CompositeProtectionScale=scale.Value;}
+        var adaptive=config.Bind("Protection","ProjectileDependentComposites",true,"Use the incoming APFSDS core and impact speed for composite recipes and subtract each confirmed plate's resistance from remaining penetration. Off uses the reference dart and native penetration loss.");
+        void Refresh(){GroupedProtection.Mode=mode.Value;GroupedProtection.CompositeProtectionScale=scale.Value;ProjectileDependentComposites=adaptive.Value;}
+        adaptive.SettingChanged+=(_,_)=>{Refresh();RuntimeArmourSimulator.Refresh();};
         mode.SettingChanged+=(_,_)=>Refresh();scale.SettingChanged+=(_,_)=>Refresh();Refresh();
         // 0.22.71: the line per hit on a plate in layers is a troubleshooting aid; it was one line per hit in the log whenever detailed logging was on.
         var hitLog=config.Bind("Composite fill","Layer hit log",false,"Writes one line per hit on a plate in layers. For troubleshooting.");
@@ -23,8 +26,7 @@ internal static class RuntimeGroupedProtection
     internal static bool LayerHitLog{get;private set;}
 }
 
-// 0.22.60 "lagen als vlakken": the hit per layer. NativeMaterialReactions.cs, NativeMaterialIntervals.cs and MaterialIntervalLedger.cs stay byte-exact
-// (the existing suite pins them, including the body of Reached). ShellFeature.Load wires the ReachedBlock delegate to ReachedWithLayers when the mod
+// The hit per layer. ShellFeature.Load wires the ReachedBlock delegate to ReachedWithLayers when the mod
 // loads (no window or frame involved): the same guards as Reached; a block on a shot line that crosses a usable
 // cassette plate in layers runs this copy of ReachedIntervals, every other block goes to the unchanged Reached. No new hook. It is the same route
 // with one difference: the pieces of a plate in layers are paired per face (first in, first out), each looks up its entry face in the per-mesh
@@ -63,12 +65,40 @@ internal static partial class NativeMaterialReactions
             if(entry>=0&&exit>=0&&entry<reached.IntersectionCount&&exit<reached.IntersectionCount&&entry<hits.Length&&exit<hits.Length)
             {
                 var first=hits[entry];var last=hits[exit];
+                // A zero-span child cannot carry a native factor. Settle only
+                // confirmed sections behind the next contact, even if the
+                // plate itself is no longer in that child's intersection list.
+                if(reached.Rod.Valid&&first.objectIndex>=0&&first.objectIndex<sim.objects.Length&&
+                    RecoverLayers(reached,first,entry==exit&&block.MaterialIndex>=0))return;
                 // 0.22.77: a plate marked [Solid block] pays its cavity here, before the unchanged route below pays the skins (SolidCavities; it only reads without such a plate).
                 if(first.objectIndex>=0&&first.objectIndex<sim.objects.Length)SolidCavities(reached,first,last);
                 if(first.objectIndex>=0&&first.objectIndex<sim.objects.Length&&ReachedLayered(reached,first,last))return;
             }
         }
         Reached(reached);
+    }
+    private static bool RecoverLayers(NativeArmourBlockContext reached,StructureIntersection first,bool collapsed)
+    {
+        if(!impacts.TryGetValue(reached.Impact,out var state)||!state.HasLayerPaths)return false;
+        var sim=reached.Sim;var fragment=sim.fragments[reached.Index];
+        if((fragment.flags&(FragmentFlag.OriginalPenetrator|FragmentFlag.Killed|FragmentFlag.Deflected))!=FragmentFlag.OriginalPenetrator||
+            !state.Rays.TryGetValue((sim.Pointer,IntervalLineageRoot(sim,reached.Index)),out var rays))return false;
+        var direction=fragment.direction.normalized;
+        var ray=rays.LastOrDefault(r=>r.Contains(fragment.spawnPoint,direction));
+        if(ray?.Layers==null)return false;
+        double at=ray.Distance(fragment.spawnPoint,direction,first.distance);
+        var plan=ray.Layers.Reached(ray.Ledger,at,collapsed?sim.objects[first.objectIndex].ID:null);
+        if(plan==null)return false;
+        double extra=0;
+        var worn=ray.Wear?.Travel(CurrentBudgetMm(sim,reached.Index,out _),plan.PlateMm,plan.ObliqueMm,out extra);
+        if(!ApplyPassive(reached,plan.Pieces[0].Entity,"Layered plate",plan.RhaMm+extra,out var before,out var after))return false;
+        ray.Layers.Commit(ray.Ledger,plan);
+        ray.Wear=worn;
+        if(worn is {} stateAfter&&reached.Impact.LiveImpact)
+            RuntimeDamageFeed.RecordDart(stateAfter,plan.Pieces[0].Entity);
+        if(reached.Impact.LiveImpact||RuntimeArmourComparisonRunner.IsProbing)
+            RuntimeDamageFeed.RecordRecoveredLayers(sim,reached.Index,plan,before,after);
+        return after<=0;
     }
     /// <summary>True when this block was handled here (the shot line crosses a plate in layers); false: the caller runs ReachedIntervals unchanged.</summary>
     private static bool ReachedLayered(NativeArmourBlockContext reached,StructureIntersection first,StructureIntersection last)
@@ -134,9 +164,10 @@ internal static partial class NativeMaterialReactions
             if(layered!=null)chords=uniform?LayeredChords(reached,ray,fragment.spawnPoint,direction,id,entity,layered.Value.Index,layered.Value.Plate,false):
                 LayerHit.ClipSideWalls(LayeredChords(reached,ray,fragment.spawnPoint,direction,id,entity,layered.Value.Index!,layered.Value.Plate,true));
             if(!solid||!(chords!=null?chords.Any(k=>k.EndM>start&&k.StartM<end):known.Any(k=>k.End>start&&k.Start<end)))continue;
-            ProtectionFactorTable? table=null;
+            ProtectionFactorTable? table=null;bool isPlate=false;PlateStructure? owner=null;
             if(RuntimeArmourResponses.TryResolvePlate(reached.Impact,sim,entity,out var component,out var spawn,out _)&&component.TryCast<PlateStructure>() is {} plate)
             {
+                isPlate=true;owner=plate;
                 material=plate.armourTechID;
                 if(!Usable(reached,plate,spawn,entity,material,reached.Impact.ArmourSnapshot?.Protection,out table))table=null;
                 label=table?.Label??material;
@@ -152,11 +183,22 @@ internal static partial class NativeMaterialReactions
             if(table!=null&&layered!=null&&chords!=null)
             {
                 var recipe=RuntimeLayerFaces.Recipe(layered.Value.Model,layered.Value.Kind);
+                int candidateStart=candidates.Count;
+                void RememberLayers()
+                {
+                    if(!reached.Rod.Valid||threat!=ProtectionThreat.LongRod)return;
+                    (ray.Layers??=new()).Remember(entity,end,candidates,candidateStart);
+                    state.HasLayerPaths=true;
+                }
                 if(uniform)
                 {
                     // 0.22.69: one factor per solid millimetre (table factor at the angle of the piece x recipe depth / solid depth). One marker for the report, which shows the plate as one line.
-                    var even=new double[chords.Count];LayerHit.UniformFactors(recipe,table,threat,chords,even);
-                    for(int i=0;i<chords.Count;i++)candidates.Add(new(entity,material,table.Label,chords[i].StartM,chords[i].EndM,even[i],chords[i].Angle,null));
+                    var even=new double[chords.Count];
+                    var ratio=LayerHit.SolidScale(recipe);
+                    for(int i=0;i<chords.Count;i++)
+                        even[i]=ratio*PlateFactor(reached,ray,owner,entity,id,chords[i].StartM,table,threat,chords[i].Angle);
+                    for(int i=0;i<chords.Count;i++)candidates.Add(new(entity,material,table.Label,chords[i].StartM,chords[i].EndM,even[i],chords[i].Angle,Plate:true));
+                    RememberLayers();
                     if(shot.Marked.Add(entity))
                     {
                         // what the game knows of the whole line now: the solid material of the plate (where chords overlap, once) and its extent; the report needs them when the shot stops inside the plate
@@ -169,9 +211,10 @@ internal static partial class NativeMaterialReactions
                     continue;
                 }
                 var factors=new double[chords.Count];var thickness=new double[chords.Count];
-                var fallbacks=LayerHit.Factors(recipe,table,threat,chords,factors,thickness);
+                var fallbacks=LayerHit.Factors(recipe,table,threat,chords,factors,thickness,reached.Rod);
                 for(int i=0;i<chords.Count;i++)
-                    candidates.Add(new(entity,material,LayerHit.Label(table.Label,recipe,chords[i],thickness[i]),chords[i].StartM,chords[i].EndM,factors[i],chords[i].Angle,null));
+                    candidates.Add(new(entity,material,LayerHit.Label(table.Label,recipe,chords[i],thickness[i]),chords[i].StartM,chords[i].EndM,factors[i],chords[i].Angle,Plate:true));
+                RememberLayers();
                 if(fallbacks>0)
                 {
                     shot.Fallbacks+=fallbacks;
@@ -186,7 +229,7 @@ internal static partial class NativeMaterialReactions
             foreach(var interval in known)
             {
                 double factor;
-                if(table!=null)factor=table.Factor(threat,interval.Angle);
+                if(table!=null)factor=PlateFactor(reached,ray,owner,entity,id,interval.Start,table,threat,interval.Angle);
                 else
                 {
                     if(nativeRha is not {} own)continue;
@@ -197,7 +240,7 @@ internal static partial class NativeMaterialReactions
                     // Preserve native passive factors for simple/non-table members, including ERA material. Active ERA stays in Apply.
                     factor=own/multiplier;
                 }
-                candidates.Add(new(entity,material,label,interval.Start,interval.End,factor,interval.Angle,table==null?nativeRha:null));
+                candidates.Add(new(entity,material,label,interval.Start,interval.End,factor,interval.Angle,table==null?nativeRha:null,isPlate));
             }
         }
         if(!solid)return; // Air confirms geometry but never pays it.
@@ -205,7 +248,8 @@ internal static partial class NativeMaterialReactions
         var blockOm=blockProfile.obliquityExponent==1?0:ProtectionFactorTable.Overmatch(fragment.mass,fragment.speed,fragment.diameter,nativeLength,blockAngle);
         var blockMultiplier=ProtectionFactorTable.NativeRhaFactor(1,blockAngle,blockProfile.obliquityExponent,blockOm,blockProfile.apModifier);
         if(!(blockMultiplier>0))return;
-        var plan=ray.Ledger.Plan(start,end,candidates.Select(c=>c.NativeRha is {} native?c with{Factor=native/blockMultiplier}:c),nativeLength);
+        ray.BeginDart(reached);
+        var plan=ray.Ledger.Plan(start,end,candidates.Select(c=>c.NativeRha is {} native?c with{Factor=native/blockMultiplier}:c),nativeLength,ray.Wear.HasValue);
         if(plan==null)return;
         var selected=plan.Pieces.FirstOrDefault();
         var member=new Member(first.objectIndex,selected?.Entity??sim.objects[first.objectIndex].ID,null!,0,selected?.Material??"uncovered",null!,first,last,true);
@@ -424,15 +468,21 @@ internal static partial class NativeMaterialReactions
             }
             return;
         }
+        int entryIndex=-1;
+        double entryDistance=0;
         double EntryAngle(SolidPassage passage)
         {
             int best=-1;double gap=double.PositiveInfinity;
             foreach(var (at,hit) in along){var d=Math.Abs(at-passage.Front.StartM);if(d<gap){gap=d;best=hit;}}
+            entryIndex=best;entryDistance=passage.Front.StartM;
             var angle=best<0?double.NaN:AngleOf(reached,reached.Intersections[best]);
             if(diag!=null)diag.Angle=angle;
             return angle;
         }
-        var charges=SolidBlock.Plan(line,start,end,ray.Ledger,entity,material,table.Label,EntryAngle,angle=>{var f=table.Factor(threat,angle);if(diag!=null)diag.Factor=f;return f;});
+        var charges=SolidBlock.Plan(line,start,end,ray.Ledger,entity,material,table.Label,EntryAngle,angle=>{
+            var f=entryIndex<0?table.ImpactFactor(threat,angle,reached.Rod):
+                PlateFactor(reached,ray,plate,entity,reached.Intersections[entryIndex].objectIndex,entryDistance,table,threat,angle);
+            if(diag!=null)diag.Factor=f;return f;});
         if(diag!=null){diag.Charges=charges.Count;diag.Exit=charges.Count==0?"notDue":"applyPassiveFalse";}
         bool started=false;
         foreach(var charge in charges)

@@ -45,7 +45,7 @@ internal static class SightPersistence
             }
             if (!hasSight) return;
             // Leave the native state object untouched unless we have something to write or a stale key to drop.
-            if (rows.Count > 0 || Keys(__result.State).Contains(SightStateData.Key)) __result.State = Capture(__result.State, rows);
+            if (rows.Count > 0 || Keys(__result.State).Any(SightStateData.Owned)) __result.State = Capture(__result.State, rows);
             Pending(rows);
         }
         catch (Exception ex) { Warn("Save sight choices", ex); }
@@ -86,7 +86,16 @@ internal static class SightPersistence
                 envelopes++;
                 // This object carries the canonical envelope: its sights start fresh, then get the saved rows.
                 foreach (int old in item.SightOld) if (map.Values.TryGetValue(old, out int next)) authoritative.Add(next);
-                try { rows.AddRange(SightStateData.ForOwner(SightStateData.Decode(item.Blueprint.State.GetString(SightStateData.Key)), item.SightOld)); }
+                try
+                {
+                    var saved = SightStateData.Decode(item.Blueprint.State.GetString(SightStateData.Key));
+                    if (item.Keys.Contains(SightStateData.ZoomKey))
+                    {
+                        try { saved = SightStateData.ApplyZoom(saved, item.Blueprint.State.GetString(SightStateData.ZoomKey)); }
+                        catch (Exception ex) { Warn("Restore starting zoom", ex); }
+                    }
+                    rows.AddRange(SightStateData.ForOwner(saved, item.SightOld));
+                }
                 catch (Exception ex) { Warn("Rejected saved gun sight rows (defaults used)", ex); }
             }
             if (actual.Count == 0) return;   // no sights in this batch: nothing to log
@@ -98,7 +107,7 @@ internal static class SightPersistence
                 if (!authoritative.Contains(row.Sight) || !actual.TryGetValue(row.Sight, out var sight)) continue;
                 if (row.RejectedVariant != null)
                     Plugin.Log.LogWarning($"[Gun sights] Unknown saved sight '{row.RejectedVariant}' on {row.Sight}; default variant used.");
-                SightChoices.Restore(sight, row.Variant, row.FollowGun); restored++;
+                SightChoices.Restore(sight, row.Variant, row.FollowGun, row.StartLevel); restored++;
             }
             LogOnce($"[Gun sights] Loaded {restored} sight row(s) from {SightStateData.Key} ({rows.Count} saved, {envelopes} object(s)).");
         }
@@ -114,6 +123,7 @@ internal static class SightPersistence
             if (!SightStateData.Owned(entries.Name))
                 state.AddValue(entries.Name, entries.Value, entries.ObjectType);
         if (rows.Count > 0) state.AddValue(SightStateData.Key, SightStateData.Encode(rows));
+        if (SightStateData.EncodeZoom(rows) is { } zoom) state.AddValue(SightStateData.ZoomKey, zoom);
         return state;
     }
 

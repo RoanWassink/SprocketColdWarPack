@@ -78,9 +78,9 @@ internal static class Feat02299HeatAndAmmoTests
         // 6. Source/allocation/version/hook-count checks
         var root=FindRoot();
         string Read(string rel)=>File.ReadAllText(Path.Combine(root,rel));
-        Check(Read("Plugin.cs").Contains("\"0.22.113\"",StringComparison.Ordinal)
-            &&Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.113</Version>",StringComparison.Ordinal)
-            &&Read("RELEASE-NOTES.md").Contains("## 0.22.113",StringComparison.Ordinal),"version 0.22.113 in Plugin.cs, csproj, RELEASE-NOTES");
+        Check(Read("Plugin.cs").Contains("\"0.22.120\"",StringComparison.Ordinal)
+            &&Read("SprocketExpandedBallistics.csproj").Contains("<Version>0.22.120</Version>",StringComparison.Ordinal)
+            &&Read("RELEASE-NOTES.md").Contains("## 0.22.120",StringComparison.Ordinal),"version 0.22.120 in Plugin.cs, csproj, RELEASE-NOTES");
         var spallSrc=Read("RuntimeSpall.cs");
         Check(spallSrc.Contains("record struct LayerScope",StringComparison.Ordinal)
             &&spallSrc.Contains("record struct BurstState",StringComparison.Ordinal)
@@ -158,7 +158,7 @@ internal static class Feat02299HeatAndAmmoTests
         var hooks=Directory.EnumerateFiles(root,"*.cs",SearchOption.AllDirectories)
             .Where(f=>{var r=f.Replace('\\','/');return !r.Contains("/tests/")&&!r.Contains("/bin/")&&!r.Contains("/obj/");})
             .Sum(f=>File.ReadAllLines(f).Count(l=>l.Contains("[HarmonyPatch",StringComparison.Ordinal)));
-        Check(hooks==48,$"exact 48 [HarmonyPatch annotations preserved (actual={hooks})");
+        Check(hooks==51,$"exact 51 [HarmonyPatch annotations preserved (actual={hooks})");
 
         Console.WriteLine($"0.22.99/0.22.111 HEAT, ammo, blast back-channel & HE/HESH report checks PASS: {count} checks.");
     }

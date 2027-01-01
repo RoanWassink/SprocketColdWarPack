@@ -24,6 +24,7 @@ internal static class ShellEditorText
         ["directRangeBelowM"]="Direct flight below",["shortRangeThresholdM"]="Short-range threshold",["shortRangeGuidanceDelay"]="Short-range guidance delay",
         ["spiralAmplitudeM"]="Spiral amplitude",["spiralFrequencyHz"]="Spiral frequency",
         ["disturbanceAmplitudeM"]="Disturbance amplitude",["disturbanceFrequencyHz"]="Disturbance frequency",["initialElevationDegrees"]="Initial elevation",
+        ["rodModel"]="Dart behaviour",["rodResponse"]="Under stress",["sabotMassPercent"]="Sabot weight (% of dart)",
         ["velocityEfficiency"]="Velocity efficiency",["velocityMultiplier"]="Velocity multiplier",
         ["maximumVelocityFactor"]="Max velocity factor",["maximumVelocity"]="Max velocity",
         ["flightSpeed"]="Flight speed",["launchSpeedMode"]="Launch speed source",["launchSpeed"]="Launch speed",["launchSpeedMultiplier"]="Launch speed multiplier",
@@ -67,6 +68,8 @@ internal static class ShellEditorText
     {
         ["guidanceTransport"]=Map(("current","Radio / laser link"),("wire","Wire (visible cable)")),
         ["guidanceMode"]=Map(("sight","Sight (SACLOS)"),("keyboard","Keys (MCLOS)"),("topattack","Top attack"),("none","None")),
+        ["rodModel"]=Map(("standard","Standard"),("detailed","Detailed")),
+        ["rodResponse"]=Map(("tough","Bends first"),("balanced","Balanced"),("brittle","Cracks first")),
         ["guidanceLaw"]=Map(("legacy","Classic"),("losLead","LOS lead")),
         ["rangePattern"]=Map(("none","None"),("hump","Hump")),
         ["launchSpeedMode"]=Map(("fixed","Fixed"),("cannon","From cannon")),

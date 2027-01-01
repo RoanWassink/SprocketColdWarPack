@@ -75,14 +75,16 @@ public static class CannonMountMath
         return supportedInitial>=2&&(supportedNow/(double)supportedInitial)<SupportLossThreshold;
     }
 
-    /// <summary>Fallback support-loss check when fewer than 2 intact collar probes hit the mounting plate.</summary>
-    public static bool IsFallbackHoleEngulfingMount(double distToHoleCenterM,double holeRadiusM,double mountRadiusM)
-    {
-        if(double.IsNaN(distToHoleCenterM)||double.IsInfinity(distToHoleCenterM)||double.IsNaN(holeRadiusM)||double.IsInfinity(holeRadiusM))
-            return false;
-        double mr=mountRadiusM>0&&!double.IsNaN(mountRadiusM)&&!double.IsInfinity(mountRadiusM)?Math.Clamp(mountRadiusM,0.10,0.40):0.22;
-        return holeRadiusM>=0.28&&distToHoleCenterM<=holeRadiusM*0.95+mr;
-    }
+    // Limit a surface blast to the struck wall. Kinetic penetrations still use the full chord.
+    public static double GashDepth(double outerRadiusM,double wallM)=>Math.Min(outerRadiusM*0.85,wallM*1.6);
+    public static double GashRadius(double outerRadiusM,double distanceM)
+        =>outerRadiusM*(0.80-0.42*Math.Clamp((distanceM-outerRadiusM)/(2*outerRadiusM),0,1));
+
+    // Only a new, near-contact gash spanning most of the barrel radius can sever it.
+    // Nearby armour damage alone never qualifies, even at very high blast power.
+    public static bool SeversBarrel(double holeRadiusM,double outerRadiusM,double distanceM,double damage,double strength)
+        =>outerRadiusM>0&&holeRadiusM>=0.75*outerRadiusM&&distanceM>=0&&distanceM<=Math.Max(0.10,2*outerRadiusM)
+          &&strength>0&&damage>=strength;
 
     /// <summary>Initial linear velocity, tumble rate, and ground-cast delay for a detached cannon assembly.</summary>
     public static (V3 Vel,double SpinDegPerS,double IgnoreFirstS) ComputeDetachKinematics(

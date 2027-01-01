@@ -784,7 +784,7 @@ public static class RimCapBuilder
         public bool HasThick;
     }
 
-    public static RimCapData? Build(SubdivMesh sm,Func<int,bool> isBroken,double fallbackThicknessM,int maxQuads=4000)
+    public static RimCapData? Build(SubdivMesh sm,Func<int,bool> isBroken,double fallbackThicknessM,int maxQuads=4000,bool barrelShell=false)
     {
         if(sm.SubTriCell==null||sm.Basis.Count==0)return null;
         int vc=sm.Basis.Count;
@@ -792,7 +792,7 @@ public static class RimCapBuilder
         for(int i=0;i<vc;i++)vKeys[i]=SpatialPosKey.Quantize(sm.Basis[i]);
 
         var brokenEdges=new HashSet<SpatialEdgeKey>();
-        var survEdgeCount=new Dictionary<SpatialEdgeKey,int>();
+        // Index only edges of removed faces. A large hull can have tens of thousands of untouched edges.
 
         for(int s=0;s<sm.SubTris.Length;s++)
         {
@@ -802,24 +802,17 @@ public static class RimCapBuilder
                 int ia=st[ti*3],ib=st[ti*3+1],ic=st[ti*3+2];
                 if(ia<0||ib<0||ic<0||ia>=vc||ib>=vc||ic>=vc)continue;
                 int cell=ti<sc.Count?sc[ti]:-1;
-                var e0=new SpatialEdgeKey(vKeys[ia],vKeys[ib]);
-                var e1=new SpatialEdgeKey(vKeys[ib],vKeys[ic]);
-                var e2=new SpatialEdgeKey(vKeys[ic],vKeys[ia]);
-                if(cell>=0&&isBroken(cell))
-                {
-                    brokenEdges.Add(e0);brokenEdges.Add(e1);brokenEdges.Add(e2);
-                }
-                else
-                {
-                    survEdgeCount[e0]=survEdgeCount.TryGetValue(e0,out int c0)?c0+1:1;
-                    survEdgeCount[e1]=survEdgeCount.TryGetValue(e1,out int c1)?c1+1:1;
-                    survEdgeCount[e2]=survEdgeCount.TryGetValue(e2,out int c2)?c2+1:1;
-                }
+                if(cell<0||!isBroken(cell))continue;
+                brokenEdges.Add(new SpatialEdgeKey(vKeys[ia],vKeys[ib]));
+                brokenEdges.Add(new SpatialEdgeKey(vKeys[ib],vKeys[ic]));
+                brokenEdges.Add(new SpatialEdgeKey(vKeys[ic],vKeys[ia]));
             }
         }
         if(brokenEdges.Count==0)return null;
 
         var boundEdges=new List<BoundEdge>();
+        var seen=new HashSet<SpatialEdgeKey>();
+        var shared=new HashSet<SpatialEdgeKey>();
         var vertMap=new Dictionary<int,BoundVert>();
         var boundVerts=new List<BoundVert>();
 
@@ -846,13 +839,13 @@ public static class RimCapBuilder
                 int ia=st[ti*3],ib=st[ti*3+1],ic=st[ti*3+2];
                 if(ia<0||ib<0||ic<0||ia>=vc||ib>=vc||ic>=vc)continue;
 
-                V3 pa=sm.Position(ia),pb=sm.Position(ib),pc=sm.Position(ic);
-                var nTri=VM.Norm(VM.Cross(VM.Sub(pb,pa),VM.Sub(pc,pa)),new V3(0,1,0));
-
                 void TryEdge(int u,int v,int w)
                 {
                     var ek=new SpatialEdgeKey(vKeys[u],vKeys[v]);
-                    if(!brokenEdges.Contains(ek)||!survEdgeCount.TryGetValue(ek,out int cnt)||cnt!=1)return;
+                    if(!brokenEdges.Contains(ek))return;
+                    if(!seen.Add(ek)){shared.Add(ek);return;}
+                    V3 pa=sm.Position(u),pb=sm.Position(v),pc=sm.Position(w);
+                    var nTri=VM.Norm(VM.Cross(VM.Sub(pb,pa),VM.Sub(pc,pa)),new V3(0,1,0));
                     boundEdges.Add(new BoundEdge(u,v,w,nTri,ek));
                     RecordVert(u,nTri);RecordVert(v,nTri);
                 }
@@ -861,6 +854,7 @@ public static class RimCapBuilder
                 TryEdge(ic,ia,ib);
             }
         }
+        if(shared.Count>0)boundEdges.RemoveAll(e=>shared.Contains(e.Key));
         if(boundEdges.Count==0)return null;
 
         var data=new RimCapData();
@@ -924,7 +918,41 @@ public static class RimCapBuilder
         }
 
         int quads=0;
-        if(sm.ThickVec!=null)
+        if(barrelShell&&sm.ThickVec!=null)
+        {
+            // Trace the actual torn boundary on the curved surface, then reverse the
+            // surviving faces at the measured wall depth. Leave the bore and holes open.
+            var offsets=sm.ThickVec;
+            V3 Inside(int i)=>VM.Add(sm.Position(i),offsets[i]);
+            foreach(var e in boundEdges)
+            {
+                if(quads++>=maxQuads)break;
+                EmitQuad(sm.Position(e.U),sm.Position(e.V),Inside(e.V),Inside(e.U),sm.Position(e.W),e.NTri,e.U,e.V);
+            }
+            var inside=new int[vc];
+            int Inner(int i)
+            {
+                if(inside[i]!=0)return inside[i]-1;
+                int index=data.Verts.Count;
+                inside[i]=index+1;
+                data.Verts.Add(Inside(i));
+                data.Normals.Add(VM.Mul(sm.Normals[i],-1));
+                if(hasTan){var t=sm.Tangents[i];data.Tangents.Add(new V4(t.X,t.Y,t.Z,-t.W));}
+                if(hasUv)data.UV.Add(sm.UV[i]);
+                if(hasUv2)data.UV2.Add(sm.UV2[i]);
+                if(hasCol)data.Colors.Add(new Col32(75,70,65,sm.Colors[i].A));
+                return index;
+            }
+            for(int i=0;i+2<sm.FlatTris.Length;i+=3)
+            {
+                int cell=sm.FlatTriCell?[i/3]??-1;
+                if(cell>=0&&isBroken(cell))continue;
+                int a=sm.FlatTris[i],b=sm.FlatTris[i+1],c=sm.FlatTris[i+2];
+                if((uint)a>=vc||(uint)b>=vc||(uint)c>=vc)continue;
+                data.Tris.Add(Inner(a));data.Tris.Add(Inner(c));data.Tris.Add(Inner(b));
+            }
+        }
+        else if(sm.ThickVec!=null)
         {
             var innerVerts=new List<BoundVert>();
             foreach(var bv in boundVerts)if(!bv.HasThick)innerVerts.Add(bv);
@@ -1330,6 +1358,10 @@ public sealed class GlowRingMeshData
 /// <summary>1.0.5: Builds open annular 3D meshes (u &gt;= 0.98) for glowing molten rims and outer blast scorch halos without ever blocking hole see-through.</summary>
 public static class GlowRingMeshBuilder
 {
+    public static GlowRingMeshData BuildContactScorch(V3 center,V3 inward,V3 outward,double radius,double bias)
+        =>BuildAnnulus(center,inward,outward,radius,.17,default,
+            new[]{0.0,.75,1.3,2.2,3.8,5.1},new[]{.25f,.25f,.26f,.34f,.65f,1f},new double[6],bias*.65,32);
+
     public static GlowRingMeshData BuildGlowRing(
         V3 faceCenter,
         V3 shotDir,
@@ -1438,7 +1470,9 @@ public static class GlowRingMeshBuilder
             {
                 int a0=r*stride+i,b0=r*stride+i+1;
                 int a1=(r+1)*stride+i,b1=(r+1)*stride+i+1;
-                var raw=VM.Cross(VM.Sub(verts[b0],verts[a0]),VM.Sub(verts[a1],verts[a0]));
+                // At the closed centre a0 and b0 coincide. Use the outer edge
+                // to choose the winding of the non-degenerate triangle.
+                var raw=VM.Cross(VM.Sub(verts[uRings[r]==0?b1:b0],verts[a0]),VM.Sub(verts[a1],verts[a0]));
                 bool flip=VM.Dot(raw,outN)<0;
                 if(!flip)
                 {

@@ -24,6 +24,7 @@ internal static class RuntimeDamageFeed
         internal readonly HashSet<string> Seen=new();
         internal readonly List<CombatReportEvent> Events=new();internal int OmittedEvents;
         internal string Profile="Unknown",Direction="Unknown direction";internal double? Speed;
+        internal int? Station;
         /// <summary>Blueprint name of the vehicle that was hit and the health register it belongs to (0.22.6B); both stay empty when unresolved.</summary>
         internal string ShooterName="unknown";
         internal string? Target;internal IntPtr TargetRegister;
@@ -42,6 +43,8 @@ internal static class RuntimeDamageFeed
         internal string? Label;internal string? Key;internal bool Solid,Armour;internal readonly string Stage;
         internal double? EntryBudget;internal string[]? Members;
         internal string? HitId;internal CombatLayerInfo? Layer;internal int StartRow=-1;
+        internal bool StoppedInLayers;
+        internal bool BackingStop;
         internal Scope(PenetrationSimulation sim,short index){Sim=sim;Index=index;Count=sim.FragmentCount;Stage=RuntimeTandem.DamageStage;}
     }
     private sealed record Pool(IntPtr Register,VehicleComponent Owner,bool Alive,float Value);
@@ -154,7 +157,11 @@ internal static class RuntimeDamageFeed
                 // 0.22.16: a remembered skipped plate whose line never reaches
                 // another solid block still gets a concrete reason.
                 foreach(var row in CombatReportNoise.Collapse(NativeMaterialReactions.ClosePending().Select(p=>new CombatReportEvent("materialUnavailable","","Skipped composite plate #"+p.Entity+": line ended before another solid block; cassette and passive resistance not applied.",HitId:p.HitId,RelatedEntity:p.Entity))))shot.Record(row);
-                if(shot.Events.Count==0)shot.Events.Add(new("outcome","","Unknown: no resolved native armour interaction"));var crew=CrewCounts(shot.TargetRegister);var crewTotal=shot.BlastCrewTotal is >0?shot.BlastCrewTotal:crew.Total;var crewAlive=shot.BlastCrewTotal is >0?(crew.Alive is {} ca?Math.Min(ca,shot.BlastCrewAlive??shot.BlastCrewTotal.Value):shot.BlastCrewAlive):crew.Alive;var report=new CombatReportShot(shot.Number,shot.Direction,shot.Profile,shot.Speed,shot.Events.ToArray(),shot.OmittedEvents,shot.InitialPenetration,shot.Target,crewTotal,crewAlive,shot.ShooterName);if(Enabled)Buffer.Add(Time.unscaledTime,HitBlockBuilder.Build(report));History.Add(report);if(shot.BlastSeq>0)History.RegisterBlastSeq(shot.BlastSeq,report.Number);if(ProbeEnabled)Probe("native="+shot.NativeId+" summary=2 rows");if(console.Value)foreach(var line in shot.Timeline.All.Select(t=>$"#{shot.Number} {t}"))if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo("[Damage feed] native="+shot.NativeId+" spawn="+shot.SpawnTime+" "+line);}});current=__state;}
+                if(shot.Events.Count==0)shot.Events.Add(new("outcome","","Unknown: no resolved native armour interaction"));var crew=CrewCounts(shot.TargetRegister);var crewTotal=shot.BlastCrewTotal is >0?shot.BlastCrewTotal:crew.Total;var crewAlive=shot.BlastCrewTotal is >0?(crew.Alive is {} ca?Math.Min(ca,shot.BlastCrewAlive??shot.BlastCrewTotal.Value):shot.BlastCrewAlive):crew.Alive;var report=new CombatReportShot(shot.Number,shot.Direction,shot.Profile,shot.Speed,shot.Events.ToArray(),shot.OmittedEvents,shot.InitialPenetration,shot.Target,crewTotal,crewAlive,shot.ShooterName){TargetStationMetres=shot.Station};
+                History.Add(report);
+                if(RuntimeSandboxRange.Running&&History.Playing)Safe(()=>CombatReportStore.SaveRange(History));
+                if(Enabled)Buffer.Add(Time.unscaledTime,HitBlockBuilder.Build(report));
+                if(shot.BlastSeq>0)History.RegisterBlastSeq(shot.BlastSeq,report.Number);if(ProbeEnabled)Probe("native="+shot.NativeId+" summary=2 rows");if(console.Value)foreach(var line in shot.Timeline.All.Select(t=>$"#{shot.Number} {t}"))if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo("[Damage feed] native="+shot.NativeId+" spawn="+shot.SpawnTime+" "+line);}});current=__state;}
     [HarmonyPrefix,HarmonyPatch(typeof(ExplosiveProjectileFunction),nameof(ExplosiveProjectileFunction.HitDamageModel))]
     private static void BeginExplosive(ref ProjectileInstance __0,out Shot? __state){if(HeResume(ref __0,out __state))return;BeginImpact(ref __0,out __state);if(current!=null)current.HeExplosive=true;} // 0.22.86 HE replaced
     [HarmonyFinalizer,HarmonyPatch(typeof(ExplosiveProjectileFunction),nameof(ExplosiveProjectileFunction.HitDamageModel))]
@@ -169,33 +176,39 @@ internal static class RuntimeDamageFeed
         var block=context.Block;var hits=context.Intersections;int e=block.EnterIntersectionIndex,x=block.ExitIntersectionIndex;
         if(!block.Valid||e<0||x<0||e>=context.IntersectionCount||x>=context.IntersectionCount||e>=hits.Length||x>=hits.Length)return;
         var key=$"{scope.Sim.Pointer}:{scope.Index}:{e}:{x}";if(scope.HitId==key)return;
-        var first=hits[e];var last=hits[x];var indices=new HashSet<int>{first.objectIndex,last.objectIndex};
-        if(block.IntersectedObjectIndices is {} extra)foreach(var i in extra){if(indices.Count<32)indices.Add(i);}
-        for(int i=0;i<context.IntersectionCount&&i<hits.Length&&indices.Count<32;i++)if(hits[i].distance>=first.distance&&hits[i].distance<=last.distance)indices.Add(hits[i].objectIndex);
+        var first=hits[e];var last=hits[x];
+        var contacts=new Dictionary<int,(int Index,double Distance)>();
+        contacts[first.objectIndex]=(e,first.distance);
+        contacts.TryAdd(last.objectIndex,(x,last.distance));
+        if(block.IntersectedObjectIndices is {} extra)foreach(var i in extra){if(contacts.Count<32)contacts.TryAdd(i,(-1,double.PositiveInfinity));}
+        for(int i=0;i<context.IntersectionCount&&i<hits.Length;i++)
+        {
+            var contact=hits[i];
+            CombatReportMeasurement.RecordContact(contacts,e,first.distance,last.distance,contact.objectIndex,i,contact.distance);
+        }
         var parts=new List<CombatLayerPart>();var reader=scope.Sim.damageApplier?.TryCast<VehicleHealthRegister>()?.objectReader;
         var air=block.MaterialIndex<0;
-        double FirstDistance(int objectIndex){for(int i=0;i<context.IntersectionCount&&i<hits.Length;i++)if(hits[i].objectIndex==objectIndex&&hits[i].distance>=first.distance)return hits[i].distance;return double.MaxValue;}
-        foreach(var index in indices.OrderBy(FirstDistance))
+        foreach(var (index,contact) in contacts.OrderBy(pair=>pair.Value.Distance))
         {
             if(index<0||index>=scope.Sim.objects.Length)continue;int entity=scope.Sim.objects[index].ID;
             VehicleComponent? owner=null;if(reader!=null)reader.TryGet<VehicleComponent>(new VUID(entity),out owner);
             var plate=owner?.TryCast<PlateStructure>();string? material=plate?.armourTechID;double? thickness=null,angle=null;bool armour=plate!=null;
             if(owner?.ComponentID==CompositeModule.ComponentId){material=CompositeModule.MaterialId;armour=true;thickness=CompositeModule.DepthMm*Math.Abs(owner.TryCast<VehicleObjectModel>()?.GetModelScale().y??1);}
             if(owner!=null&&context.Impact.ArmourSnapshot?.Bindings?.TryGetCassette(owner.ComponentID,out var cassette)==true){material=cassette.MaterialId;armour=true;}
-            for(int i=0;i<context.IntersectionCount&&i<hits.Length;i++)
+            if(!air&&contact.Index>=0)
             {
-                var hit=hits[i];if(hit.objectIndex!=index||hit.distance<first.distance||hit.distance>last.distance)continue;
+                var hit=hits[contact.Index];
                 var normal=context.Structure.GetIntersectionNormal(ref hit).normalized;
                 angle=Math.Acos(Math.Clamp(Math.Abs(Vector3.Dot(scope.Sim.fragments[scope.Index].direction.normalized,normal)),0,1))*180/Math.PI;
                 if(plate!=null)thickness=NativeHitFace.ReportThickness(scope.Sim,hit,plate);
                 else if(armour&&owner!=null)thickness=ActiveEraThickness(owner,context.Impact.ArmourSnapshot);
-                break;
             }
             // 0.22.16: an air block is not a plate layer. It never claims plate
             // thickness or armour; the row exists only for its gap and reasons.
             if(air){armour=false;thickness=null;angle=null;}
             var definition=SprocketExpandedBallistics.Materials.MaterialDatabase.Materials.FirstOrDefault(m=>m.Id==material);
             var name=ResolveLabel(scope.Sim,entity);if(name.Equals("Unnamed Structure",StringComparison.OrdinalIgnoreCase)||plate!=null&&CombatReportView.IsNumericName(name))name="Plate #"+entity;
+            if(CompositePlate.IsSolidBlock(name))name=CompositePlate.SolidBlockName;
             parts.Add(new(entity,name,material,definition==null?EraDisplayName.Material(material):SprocketExpandedBallistics.Materials.MaterialDatabase.MenuLabel(definition),thickness,angle,armour));
         }
         var fragment=scope.Sim.fragments[scope.Index];scope.EntryBudget=CombatReportTruth.Value(fragment.GetBasePenetration(scope.Sim.projectileProfiles[fragment.projectileProfileIndex].penetratorConstant)*1000);
@@ -228,7 +241,7 @@ internal static class RuntimeDamageFeed
     [HarmonyAfter("sprocket.expandedballistics.armourresponses")]
     private static void Block(MaterialBlock __result,Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<StructureIntersection> __0,int __1)
     {Safe(()=>{
-        if(active is not {} scope||current==null||!__result.Valid||__result.MaterialIndex<0)return;
+        if(active is not {} scope||scope.StoppedInLayers||current==null||!__result.Valid||__result.MaterialIndex<0)return;
         var e=__result.EnterIntersectionIndex;var x=__result.ExitIntersectionIndex;
         if(e<0||x<0||e>=__1||x>=__1||e>=__0.Length||x>=__0.Length)return;
         var first=__0[e];var last=__0[x];if(first.objectIndex<0||first.objectIndex>=scope.Sim.objects.Length)return;
@@ -239,6 +252,8 @@ internal static class RuntimeDamageFeed
         {
             shot.Direction=CombatReportTruth.Direction(shot.Player,shot.Shooter,target.Vehicle?.Behaviour?.Pointer??IntPtr.Zero);
             shot.Target??=VehicleName(target);
+            if(RuntimeSandboxRange.Running&&shot.Station==null&&target.Vehicle?.Behaviour?.TryCast<VehicleBehaviour>() is {} body)
+                shot.Station=RuntimeSandboxRange.Lane(body.transform.TransformPoint(body.LocalBounds.center));
             if(shot.TargetRegister==IntPtr.Zero)shot.TargetRegister=scope.Sim.damageApplier?.Pointer??IntPtr.Zero;
         }
         if(combined)
@@ -285,6 +300,12 @@ internal static class RuntimeDamageFeed
         {
             var remaining=DamageFeedTruth.Remaining(budgets);
             shot.Add(scope.Key!,"Passed "+label+(remaining is {} mm?$" - {mm:0} mm after plate":""),scope.Stage,report:false);RecordArmourInteraction(scope.Sim,scope.Index,scope.Armour?"plateResidual":"componentResidual","Traversed "+label+"; block exit includes native resistance and any listed extra reactions.",scope.EntryBudget,remaining);shot.Pending.Remove(scope.Sim.Pointer);
+        }
+        else if(outcome==PlateOutcome.Stopped&&scope.BackingStop)
+        {
+            shot.Add("stop:"+scope.Sim.Pointer,DartBacking.Stop,scope.Stage,true,report:false);
+            RecordArmourInteraction(scope.Sim,scope.Index,"nativeStop",DartBacking.Stop,scope.EntryBudget,0);
+            shot.Pending.Remove(scope.Sim.Pointer);
         }
         else if(outcome==PlateOutcome.Stopped)
         {shot.Add("stop:"+scope.Sim.Pointer,"Stopped in "+label,scope.Stage,true,report:false);RecordArmourInteraction(scope.Sim,scope.Index,"nativeStop",scope.Members!=null||label.StartsWith("Combined armour block",StringComparison.Ordinal)?"Native stop in grouped block; exact stopping object unresolved. No outgoing original core recorded.":"Native stop in "+label+"; no outgoing original core recorded.",scope.EntryBudget);shot.Pending.Remove(scope.Sim.Pointer);}
@@ -369,12 +390,43 @@ internal static class RuntimeDamageFeed
         }
         foreach(var e in CompositeModule.ReportEvents(evt))shot.Record(e);
     });}
-    internal static void RecordPaidIntervals(PenetrationSimulation sim,short index,MaterialIntervalPlan plan,double before,double? after,bool stopped)
+    // Attribute the debit to the original plate, never the next object which
+    // established the travelled distance. The regular layered report folds
+    // consecutive sections of the same plate together.
+    internal static void RecordRecoveredLayers(PenetrationSimulation sim,short index,MaterialIntervalPlan plan,double before,double after)
+    {
+        Safe(()=>{
+            bool stop=after<=0;
+            string kind=stop?"materialStop":"materialReaction";
+            ArmourComparisonEvidence.Record(sim,index,kind,plan.Text,before,after,null);
+            if(current is not {} shot||editor||active is not {} scope||scope.Sim.Pointer!=sim.Pointer||scope.Index!=index)return;
+            scope.StoppedInLayers=stop;
+            string id=$"{sim.Pointer}:{index}:layers:{shot.Events.Count}";
+            var parts=plan.Pieces.DistinctBy(p=>p.Entity).Select(p=>
+                new CombatLayerPart(p.Entity,"Composite armour plate",p.Material,p.Label,null,p.Angle,true)).ToArray();
+            shot.Record(new("layerStart",scope.Stage,"Reached layer",before,null,id,new(id,parts,parts.Length>1)));
+            shot.Record(new CombatReportEvent("materialReaction",scope.Stage,plan.Text,before,after,id){PaidIntervals=plan.Pieces});
+            shot.Record(new(stop?"materialStop":"plateResidual",scope.Stage,stop?"Projectile arrested in layered armour":"Traversed layered armour",before,after,id));
+        });
+    }
+    internal static void RecordDart(DartWear wear,int entity)
+    {
+        Safe(()=>{
+            if(current is not {} shot||editor)return;
+            var row=new CombatReportEvent("dartState",active?.Stage??"",wear.Summary,RelatedEntity:entity);
+            // A multi-piece cassette gets one final reading, not one per triangle.
+            int i=shot.Events.FindLastIndex(e=>e.Kind=="dartState");
+            if(i>=0&&shot.Events[i].RelatedEntity==entity)shot.Events[i]=row;
+            else shot.Record(row);
+        });
+    }
+    internal static void RecordPaidIntervals(PenetrationSimulation sim,short index,MaterialIntervalPlan plan,double before,double? after,bool stopped,bool backingStop=false)
     {
         var kind=stopped?"materialStop":"materialReaction";var text=plan.Text;
         if(ReleaseDiagnostics.Enabled)Plugin.ModLog.LogInfo("[Protection] "+text);
         ArmourComparisonEvidence.Record(sim,index,kind,text,before,after,null);
         Safe(()=>{if(current is not {} shot||editor)return;var scope=active?.Sim.Pointer==sim.Pointer?active:null;
+            if(scope?.Index==index)scope.BackingStop=backingStop;
             shot.Record(new CombatReportEvent(kind,scope?.Stage??RuntimeTandem.DamageStage,CombatReportTruth.EventText(text),CombatReportTruth.Value(before),CombatReportTruth.Value(after),scope?.HitId){PaidIntervals=plan.Pieces});});
     }
     internal static void RecordArmourInteraction(PenetrationSimulation sim,short fragmentIndex,string kind,string label,double? beforeMm=null,double? afterMm=null,int? relatedEntity=null,string? hitId=null)

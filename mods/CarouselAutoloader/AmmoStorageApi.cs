@@ -7,6 +7,27 @@ namespace SprocketCarouselAutoloader;
 public static class AmmoStorageApi
 {
     public static int MixedStorageApiVersion=>2;
+    // Called once for an idle, freshly spawned sandbox target. Use the same
+    // physical supply as firing, damage and visuals. Never refill a live rack.
+    public static bool PrepareRangeCarousel(Cannon cannon,int quarters,out int stored,out int capacity)
+    {
+        stored=capacity=0;
+        if(quarters is not (0 or 2 or 4)||cannon?.Vehicle?.Behaviour==null||AmmoLoadoutBridge.HasLoadout(cannon))return false;
+        var assigned=CarouselRuntime.Baskets(cannon).Select(CarouselRuntime.State)
+            .Where(s=>s.Active&&s.CannonId==cannon.VUID.Value).ToArray();
+        if(assigned.Length!=1)return false;
+        var state=assigned[0];
+        if(state.Damage.Ignited||!state.Basket.IsInstalled||state.Basket.HealthFraction<=0||state.MixedStorage)return false;
+        var rack=CarouselRuntime.RangeSupply(state,cannon);
+        if(rack==null||rack.Capacity==0)return false;
+        capacity=rack.Capacity;
+        int target=capacity*quarters/4;
+        int remove=rack.AmountStored-target;
+        for(int i=0;i<remove;i++)if(!rack.TakeShell())return false;
+        stored=rack.AmountStored;
+        CarouselVisuals.RefreshStock(state);
+        return stored==target;
+    }
     public static int GetCarouselCapacity(Cannon cannon,out int basketVuid,out int capacity)
     {
         basketVuid=-1;capacity=0;

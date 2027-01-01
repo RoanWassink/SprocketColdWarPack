@@ -1,3 +1,6 @@
+using Sprocket.WeaponFramework;
+using Sprocket.Vehicles.Cannons;
+using Sprocket.Vehicles.Weapons.Cannons;
 using BepInEx.Configuration;
 using HarmonyLib;
 using Sprocket.DamageModelling;
@@ -8,8 +11,51 @@ using NVector = System.Numerics.Vector3;
 namespace SprocketExpandedBallistics;
 
 // Optional mesh/billboard visuals; observes native flight without editing physics.
-internal static class RuntimeAtgmTrail
+internal static partial class RuntimeAtgmTrail
 {
+    // Independent of the optional audio replacement. Restore nested contexts even on failure.
+    [HarmonyPrefix,HarmonyPatch(typeof(CannonBehaviour),nameof(CannonBehaviour.FireInternal))]
+    private static void BeginLaunch(CannonBehaviour __instance,out (float Length,IntPtr Vented,float Distance) __state)
+    {
+        __state=(BallisticsEffectApi.CurrentAtgmLauncherLength,vented,BallisticsEffectApi.CurrentRearVentDistance);
+        BallisticsEffectApi.CurrentRearVentDistance=0;
+        vented=IntPtr.Zero;
+        BallisticsEffectApi.CurrentAtgmLauncherLength=0;
+        try
+        {
+            if(failed||!enabled.Value||!RuntimeAtgm.Ready||!RuntimeAtgm.Enabled)return;
+            var cannon=__instance.mount?.TryCast<Cannon>();
+            if(!RuntimeAtgmLauncher.IsLauncher(cannon) ||
+               !AtgmLauncherModel.Allows(RuntimeShellSelection.SelectedProfile(__instance)))return;
+            var barrel=cannon!.Barrel?.TryCast<CannonBarrelModel>();
+            if(barrel==null)return;
+            var length=RuntimeAtgmLauncher.BarrelLength(barrel);
+            if(float.IsFinite(length)&&length>0)
+                BallisticsEffectApi.CurrentAtgmLauncherLength=AtgmCanister.Length(length);
+        }
+        catch { /* Leave the normal muzzle overlay in place if the native barrel is unavailable. */ }
+    }
+
+    [HarmonyFinalizer,HarmonyPatch(typeof(CannonBehaviour),nameof(CannonBehaviour.FireInternal))]
+    private static void EndLaunch(CannonBehaviour __instance,(float Length,IntPtr Vented,float Distance) __state)
+    {
+        try
+        {
+            if(vented!=IntPtr.Zero&&vented==__instance.Pointer&&__instance.recoilRoutine is {} animation)
+            {
+                __instance.StopCoroutine(animation);
+                __instance.recoilRoutine=null;
+                __instance.ResetRecoil();
+            }
+        }
+        catch(Exception ex){Plugin.ModLog.LogWarning("[Recoilless] Barrel animation retained. "+ex.Message);}
+        finally
+        {
+            BallisticsEffectApi.CurrentAtgmLauncherLength=__state.Length;vented=__state.Vented;
+            BallisticsEffectApi.CurrentRearVentDistance=__state.Distance;
+        }
+    }
+
     // Keep visual variation independent of Unity's global gameplay RNG.
     private static readonly System.Random VisualRandom=new(521093);
     private static float VisualRange(float min,float max)=>min+(max-min)*(float)VisualRandom.NextDouble();
@@ -69,6 +115,8 @@ internal static class RuntimeAtgmTrail
     private static int smokeReports,impactReports;
     internal static void Configure(ConfigFile cfg)
     {
+        dartTracer=cfg.Bind("APFSDS","Tracer",true,"Show a glowing tracer behind APFSDS rounds in flight.");
+        dartImpact=cfg.Bind("APFSDS","Impact",true,"Show a short flash and dust at the first armour contact beyond 700 m.");
         enabled=cfg.Bind("ATGM Visuals","Enabled",true,"ATGM-only procedural missile, motor flame and short smoke puffs. Exhaust starts at motor ignition; no flight changes.");
         guidanceFlare=cfg.Bind("ATGM Visuals","GuidanceFlare",true,"Show a depth-tested rear guidance flare distinct from motor exhaust. Visual only.");
         flareSize=cfg.Bind("ATGM Visuals","GuidanceFlareSize",.5f,new ConfigDescription("Rear flare base world size at 250 m; grows with distance up to the clamped bound (0.05-3).",new AcceptableValueRange<float>(.05f,3)));
@@ -135,9 +183,9 @@ internal static class RuntimeAtgmTrail
     {
         if(bodyMaterial!=null && noseMesh!=null && flareMaterial!=null && smokeMaterial!=null)return;
         var shader=ResolveShader();
-        flameMaterial=MakeMaterial(shader,new Color(18,.08f,.015f,1));
-        bodyMaterial=MakeMaterial(shader,new Color(.18f,.22f,.13f,1));
-        finMaterial=MakeMaterial(shader,new Color(.09f,.1f,.08f,1));
+        flameMaterial=MakeMaterial(shader,new Color(9,3.8f,.9f,1));
+        bodyMaterial=MakeMaterial(shader,new Color(.22f,.24f,.26f,1));
+        finMaterial=MakeMaterial(shader,new Color(.11f,.12f,.13f,1));
         smokeMaterial=MakeMaterial(shader,new Color(.68f,.68f,.66f,.42f));
         flareMaterial=MakeMaterial(shader,new Color(1f,.52f,.1f,.9f));
         var fallback=GeneratedTexture();
@@ -200,11 +248,19 @@ internal static class RuntimeAtgmTrail
             nose.transform.localScale=new Vector3(diameter,diameter,diameter*1.7f);nose.AddComponent<MeshFilter>().sharedMesh=noseMesh;SetRenderer(nose.AddComponent<MeshRenderer>(),bodyMaterial);
             for(var i=0;i<4;i++)
             {var a=i*MathF.PI*.5f;var fin=Part(PrimitiveType.Cube,root.transform,new Vector3(MathF.Cos(a)*diameter*.65f,MathF.Sin(a)*diameter*.65f,-length*.33f),new Vector3(diameter*.9f,diameter*.07f,diameter*1.6f),finMaterial);fin.transform.localRotation=Quaternion.Euler(0,0,i*90);}
-            var flame=Part(PrimitiveType.Sphere,root.transform,new Vector3(0,0,-length*.5f-diameter),new Vector3(diameter*.7f,diameter*.7f,diameter*1.5f),flameMaterial);flame.SetActive(false);
+            // The cone base stays fixed at the tail while its luminous tip varies.
+            var flame=new GameObject("Motor plume");
+            flame.transform.SetParent(root.transform,false);
+            flame.transform.localPosition=new Vector3(0,0,-length*.5f);
+            flame.transform.localRotation=Quaternion.Euler(0,180,0);
+            flame.transform.localScale=new Vector3(diameter*.6f,diameter*.6f,diameter*2);
+            flame.AddComponent<MeshFilter>().sharedMesh=noseMesh;
+            SetRenderer(flame.AddComponent<MeshRenderer>(),flameMaterial);
+            flame.SetActive(false);
             // Persistent guidance tail flare; the motor flame above remains ignition-only.
             var flare=Part(PrimitiveType.Quad,root.transform,new Vector3(0,0,-length*.5f-diameter*1.7f),Vector3.one*diameter*.8f,flareMaterial);flare.SetActive(false);
             var glow=flame.AddComponent<Light>();glow.type=LightType.Point;
-            glow.color=new Color(1,.025f,.005f);glow.intensity=8;
+            glow.color=new Color(1,.46f,.14f);glow.intensity=8;
             glow.range=Math.Clamp(diameter*20,1.5f,5);glow.shadows=LightShadows.None;
             if(native!=null)foreach(var renderer in native.GetComponentsInChildren<MeshRenderer>(true))
             {hidden.Add(new(renderer,renderer.enabled));renderer.enabled=false;}
@@ -459,6 +515,9 @@ internal static class RuntimeAtgmTrail
     [HarmonyPostfix,HarmonyPatch(typeof(ProjectileRegister),nameof(ProjectileRegister.FixedUpdate))]
     private static void UpdateVisuals(ProjectileRegister __instance)
     {
+        UpdateDarts(__instance);
+        UpdateShells(__instance);
+        UpdateMuzzleEffects(__instance);
         // Most battle ticks have no missiles or lingering visual objects. Avoid
         // allocating a set and enumerators on every native physics update.
         if(!RuntimeAtgm.HasFlights&&Effects.Count==0&&Puffs.Count==0&&Impacts.Count==0)return;
@@ -479,8 +538,19 @@ internal static class RuntimeAtgmTrail
                 effect.Root.transform.position=flight.Position;
                 if(flight.Direction.sqrMagnitude>.1f)effect.Root.transform.rotation=Quaternion.LookRotation(flight.Direction);
                 effect.Flame.SetActive(flight.Burning);
+                if(flight.Burning)
+                {
+                    float pulse=Mathf.Sin(Time.time*47+flight.Id)*.09f+Mathf.Sin(Time.time*79)*.04f;
+                    var size=effect.Flame.transform.localScale;
+                    // Drive the ignition pulse from the existing motor clock, even after a late visual spawn.
+                    float flash=flight.LauncherMotorAge is float age?Mathf.Clamp01(1-age/.075f):0;
+                    flash*=flash;
+                    size.z=size.x*3.4f*(1+pulse+1.6f*flash);
+                    effect.Flame.transform.localScale=size;
+                    effect.Glow.intensity=8*(1+pulse+4*flash);
+                }
                 var showFlare=false;var flareScale=0d;
-                if(camera!=null && flight.FlareEligible)
+                if(camera!=null && flight.FlareEligible && (flight.LauncherMotorAge is null or >=0))
                 {
                     var distance=Vector3.Distance(camera.transform.position,flight.Position);
                     var rear=AtgmTracerPolicy.RearFactor(new NVector(camera.transform.position.x,camera.transform.position.y,camera.transform.position.z),
@@ -498,7 +568,9 @@ internal static class RuntimeAtgmTrail
                 }
                 if(flight.Burning && Time.time-effect.LastPuff>=PuffInterval)
                 {
-                    var nozzle=flight.Position-flight.Direction*flight.Calibre*4.5f;
+                    var nozzle=flight.Position+flight.Direction*effect.Flame.transform.localPosition.z;
+                    if(!effect.HavePuff && flight.LauncherMotorAge is float elapsed && elapsed<.075f)
+                        EmitPuffSafe(__instance.Pointer,nozzle-flight.Direction*.5f,nozzle,flight.Calibre*1.6f);
                     effect.LastPuff=Time.time;
                     EmitPuffSafe(__instance.Pointer,effect.HavePuff?effect.LastPuffPosition:nozzle,nozzle,flight.Calibre);
                     effect.LastPuffPosition=nozzle;effect.HavePuff=true;
@@ -549,11 +621,17 @@ internal static class RuntimeAtgmTrail
         }
     }
     [HarmonyPrefix,HarmonyPatch(typeof(ProjectileRegister),nameof(ProjectileRegister.Release))]
-    private static void Release(ProjectileRegister __instance,int __0)=>Remove((__instance.Pointer,__0));
+    private static void Release(ProjectileRegister __instance,int __0)
+    {
+        ClearDarts(__instance.Pointer,__0);
+        ClearShells(__instance.Pointer,__0);
+        Remove((__instance.Pointer,__0));
+    }
     [HarmonyPrefix,HarmonyPatch(typeof(ProjectileRegister),nameof(ProjectileRegister.DestroyAll))]
     private static void Reset(ProjectileRegister __instance)
     {
-        try{ClearOwnedVisuals(__instance.Pointer);}
+        ClearShells(__instance.Pointer);
+        try{ClearDarts(__instance.Pointer);ClearOwnedVisuals(__instance.Pointer);}
         catch(Exception ex){Plugin.ModLog.LogWarning("[ATGM trail] Register visual cleanup failed: "+ex.Message);}
     }
 }

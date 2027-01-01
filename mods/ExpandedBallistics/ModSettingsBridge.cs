@@ -52,7 +52,11 @@ internal static class ModSettingsBridge
                 if (reg.Invoke(null, new object[] { OwnerId, entry, opt }) != null) count++;
             }
 
+            Add("Sandbox", "Flat range", "Sandbox", "Flat sandbox targets");
+            Add("APFSDS", "Tracer", "APFSDS", "Show tracers");
+            Add("APFSDS", "Impact", "APFSDS", "Show distant armour impacts");
             // Protection & Composite
+            Add("Protection", "ProjectileDependentComposites", "Protection", "Projectile-dependent APFSDS protection");
             Add("Protection", "CompositeProtectionScale", "Protection", "Composite protection scale", step: 0.05f);
             Add("Composite fill", "Maximum thickness (mm)", "Protection", "Composite fill max thickness (mm)", step: 10f);
             Add("Protection", "GroupedBlockMode", "Protection", "Grouped block mode", advanced: true);

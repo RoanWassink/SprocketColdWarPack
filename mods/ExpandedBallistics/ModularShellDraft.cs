@@ -60,6 +60,9 @@ internal sealed class ModularShellDraft
         new("motorBurnTime","Propulsion",0,60,.1,"s"),new("coastDeceleration","Propulsion",0,100,.1,"m/s²"),
         new("maximumFlightTime","Propulsion",1,60,.1,"s"),
         new("speedCalibration","Propulsion",0,0,0,Choices:new[]{"motor","motorSmooth","fixed"}),
+        new("rodModel","Body",0,0,0,Choices:new[]{"standard","detailed"}),
+        new("rodResponse","Body",0,0,0,Choices:new[]{"tough","balanced","brittle"}),
+        new("sabotMassPercent","Body",0,100,1,"%"),
         new("penetratorDiameterFactor","Body",.05,.9,.01),new("penetratorLengthInCalibres","Body",.5,10,.1),
         new("penetratorDensity","Body",1000,25000,100,"kg/m³"),
         new("penetrationQuality","Effect",.1,4,.01),new("fragmentDamageMultiplier","Effect",.01,1,.01),
@@ -354,6 +357,7 @@ internal sealed class ModularShellDraft
         }
         var defaultValue=field switch
         {
+            "rodModel"=>JsonValue.Create("standard"),"rodResponse"=>JsonValue.Create("balanced"),"sabotMassPercent"=>JsonValue.Create(0d),
             "guidanceTransport"=>JsonValue.Create("current"),"wireMaximumLength"=>JsonValue.Create(4000d),
             "wireRetentionSeconds"=>JsonValue.Create(20d),"wireDisplayWidth"=>JsonValue.Create(.008d),"wireSampleDistance"=>JsonValue.Create(2d),
             "guidanceMode"=>JsonValue.Create("sight"),"launchSpeedMode"=>JsonValue.Create("fixed"),
@@ -420,6 +424,9 @@ internal sealed class ModularShellDraft
             return retired is JsonValue value&&value.TryGetValue<string>(out var text)&&!string.IsNullOrWhiteSpace(text);
         }
         var rocket=p["modules"]!["propulsion"]!["kind"]!.GetValue<string>()=="rocket";
+        if(key is "rodModel" or "rodResponse" or "sabotMassPercent")
+            return Behavior(p)=="apfsds"&&!rocket&&p["modules"]!["carrier"]!["kind"]!.GetValue<string>()=="sabot"&&
+                (key=="rodModel"||Value(index,"rodModel").GetValue<string>()=="detailed");
         var guided=p["modules"]!["tail"]!["kind"]!.GetValue<string>()=="guided";
         var steering=guided&&Value(index,"modifiers.guidanceMode").GetValue<string>()!="none";
         var effect=p["modules"]!["effect"]!["kind"]!.GetValue<string>();
@@ -540,6 +547,11 @@ internal sealed class ModularShellDraft
         }
         else if(row["flight"] is JsonObject originalFlight&&p["modifiers"]?["guidanceMode"] is {} guidanceChanged)
             originalFlight["guidance"]=p["modules"]!["tail"]!["kind"]!.GetValue<string>()=="guided"?Copy(guidanceChanged):JsonValue.Create("none");
+        if(behavior!="apfsds"||row["rodModel"]?.GetValue<string>()!="detailed"||
+            p["modules"]!["propulsion"]!["kind"]!.GetValue<string>()=="rocket"||p["modules"]!["carrier"]!["kind"]!.GetValue<string>()!="sabot")
+        {
+            row.Remove("rodModel");row.Remove("rodResponse");row.Remove("sabotMassPercent");
+        }
         if(p["nativeTechnologyIds"]!.AsArray().Count>0||row.ContainsKey("nativeTechnologyIds"))row["nativeTechnologyIds"]=Copy(p["nativeTechnologyIds"]!);
         return row;
     }

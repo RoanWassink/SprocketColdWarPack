@@ -461,7 +461,7 @@ internal static class RuntimeLayerFaces
             var report=new SolidBlockOverlay.Report();
             NVector? forward=null;try{forward=Forward(plate);}catch(Exception){} // no front direction: the one colour of 0.22.83
             try{report.VehicleCentre=Centre(plate);}catch(Exception){}
-            var result=SolidBlockOverlay.ApplyBands(data,json,model?.Preset,forward,report);
+            var result=SolidBlockOverlay.ApplyBands(data,json,model?.Preset,forward,report,plane:SolidLayerPlane.Read(MeshName(plate)));
             var state=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{report.Hidden}|{report.Bands}|{report.BandRefusal}|{report.BandWedgePieces}");
             if(solidOverlayLogged.Count<32&&(!solidOverlayLogged.TryGetValue(plate.Pointer,out var logged)||logged!=state))
             {

@@ -190,6 +190,21 @@ public static class TerrainMathTests
         Assert(losSeekPts[0].Y >= 24f && MathF.Abs(losSeekPts[0].X) < 0.01f,
             "First LOS/depression seek candidate at 131m should step forward across the dune crest");
 
+        // 8. Dune crest clearance margin & shooter-side dune vs distant hull-down target (0.1.6)
+        Assert(TerrainMath.IsCrestMarginTerrainBlocker(isTerrainCollider: true, hitDistance: 12f, totalRayDistance: 450f),
+            "Sand dune skimming within margin 12m in front of shooter MUST block gun LOS");
+        Assert(TerrainMath.IsCrestMarginTerrainBlocker(isTerrainCollider: true, hitDistance: 220f, totalRayDistance: 450f),
+            "Mid-flight dune ridge within 85% of range MUST block grazing shots");
+        Assert(!TerrainMath.IsCrestMarginTerrainBlocker(isTerrainCollider: true, hitDistance: 410f, totalRayDistance: 450f),
+            "Cover right in front of distant hull-down target (> 85% of range) must NOT block turret shots");
+        Assert(!TerrainMath.IsCrestMarginTerrainBlocker(isTerrainCollider: false, hitDistance: 12f, totalRayDistance: 450f),
+            "Non-terrain colliders are ignored by crest-margin check");
+
+        Assert(!TerrainMath.CanUseTurretOnlyAimHeight(nearestHullBlockerDistance: 15f, totalRayDistance: 450f, turretRayClear: true),
+            "Shooter-side sand dune (15m / 450m) blocking center-of-mass MUST reject turret-only grazing");
+        Assert(TerrainMath.CanUseTurretOnlyAimHeight(nearestHullBlockerDistance: 390f, totalRayDistance: 450f, turretRayClear: true),
+            "Target-side hull-down berm (390m / 450m) MUST still allow shooting exposed enemy turret");
+
         return passed;
     }
 }

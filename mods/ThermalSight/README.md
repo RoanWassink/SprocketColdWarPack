@@ -5,7 +5,7 @@ Thermal Sight adds night vision to the gunner's sights in Sprocket. The sensors 
 - Version: 0.5.7
 - Needs: Sprocket Keybinds (version 0.1.6 or newer, below 0.2.0)
 - Works better with: Sprocket Expanded Ballistics, which tells the rangefinder and the display which round is loaded
-- Game version tested: 0.2.56.2
+- Game version tested: 0.2.57.2
 
 ## What it adds
 

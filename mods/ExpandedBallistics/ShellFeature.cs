@@ -11,6 +11,8 @@ internal static class ShellFeature
     internal static void Unload()
     {
         Ready=false;
+        RuntimeSandboxRange.Unload();
+        RuntimeAtgmTrail.UnloadDarts();
         ArmourComparisonMenu.Clear();RuntimeArmourComparisonCapture.Clear();RuntimeArmourComparisonRunner.Clear();
         foreach(var owner in Owners)new Harmony(owner).UnpatchSelf();
         RuntimeTandem.Clear();RuntimeWire.Clear();RuntimeDamageFeed.Clear();ShellEditorPanel.Clear();CassetteComposerPanel.Clear();
@@ -128,7 +130,7 @@ internal static class ShellFeature
         try{aiHarmony.PatchAll(typeof(RuntimeAtgmAi));Log.LogInfo("[ATGM AI] Scoped native aiming hooks loaded.");}
         catch(Exception ex){aiHarmony.UnpatchSelf();Log.LogWarning("[ATGM AI] Optional AI guidance unavailable: "+ex.Message);}
         var trailHarmony=new Harmony("sprocket.expandedballistics.atgmtrail");
-        try{RuntimeAtgmTrail.Configure(Config);trailHarmony.PatchAll(typeof(RuntimeAtgmTrail));Log.LogInfo("[ATGM trail] Motor flame and smoke hooks loaded.");}
+        try{RuntimeAtgmTrail.Configure(Config);trailHarmony.PatchAll(typeof(RuntimeAtgmTrail));RuntimeAtgmTrail.EnableDarts();Log.LogInfo("[ATGM trail] Motor flame and smoke hooks loaded.");}
         catch(Exception ex){trailHarmony.UnpatchSelf();Log.LogWarning("[ATGM trail] Optional visuals unavailable: "+ex.Message);}
         var simulatorHarmony = new Harmony("sprocket.expandedballistics.simulator");
         try
@@ -169,6 +171,12 @@ internal static class ShellFeature
         {
             effectsHarmony.UnpatchSelf();
             Log.LogError($"[APHE Effect] Visual hook disabled; shell behaviour remains active: {ex}");
+        }
+        if(GameBuildGate.AllowHotPath&&GameBuildGate.Hash==GameBuildGate.Build02572)
+        {
+            var fireHarmony=new Harmony("sprocket.expandedballistics.turretpop");
+            try{fireHarmony.PatchAll(typeof(RuntimeTurretPop));}
+            catch(Exception ex){fireHarmony.UnpatchSelf();Log.LogError("[Fire graph] "+ex);}
         }
         var loadoutHarmony=new Harmony(RuntimeAmmoLoadout.Owner);
         try

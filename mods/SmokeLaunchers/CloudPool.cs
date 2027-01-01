@@ -11,23 +11,39 @@ internal static class CloudPool
     {
         internal GameObject Root=null!, Grenade=null!;
         internal Mesh Mesh=null!;
+        internal MeshRenderer Renderer=null!;
         internal Il2CppStructArray<Vector3> Vertices=new(SmokeRules.PuffsPerCloud*4);
         internal Material Material=null!;
         internal bool Active, Smoking;
         internal readonly DeploymentCue Cue=new();
         internal LaunchAudio.Voice? BurstVoice;
         internal Vector3 Origin, Velocity;
-        internal float Age;
+        internal float Age, Radius;
     }
     private static readonly Slot?[] Slots=new Slot[SmokeRules.MaxClouds];
     private static Texture2D? texture;
     private static Material? grenadeMaterial;
     private static Camera? camera;
+    private static readonly Vector4[] screens=new Vector4[SmokeRules.MaxClouds];
+    private static Func<Vector4[],Camera?,bool>? drawScreens;
+    private static bool lookupDone, litActive, reported;
+    private static Camera? lastView;
     private static int warmed, colorProperty;
     private static bool failed, stopped;
     internal static bool Ready => !failed && !stopped && warmed==Slots.Length;
     internal static void SetCamera(Camera? value) => camera=value;
-    internal static int Free { get { int free=0; foreach(var s in Slots) if(s!=null && !s.Active) free++; return free; } }
+    internal static int Free { get { int free=0; foreach(var s in Slots) if(s!=null && !s.Active) free++; return free-Runtime.Reserved; } }
+    internal static bool HasSmoke { get { foreach(var s in Slots) if(s is {Active:true, Smoking:true}) return true; return false; } }
+    internal static bool Blocks(Vector3 from,Vector3 to)
+    {
+        foreach(var s in Slots)
+        {
+            if(s is not {Active:true, Smoking:true}) continue;
+            var p=s.Origin;
+            if(SmokeScreen.Blocks(new(from.x,from.y,from.z),new(to.x,to.y,to.z),new(p.x,p.y,p.z),s.Age)) return true;
+        }
+        return false;
+    }
     internal static void Warm()
     {
         if(failed || stopped || warmed==Slots.Length) return;
@@ -46,9 +62,9 @@ internal static class CloudPool
         for(int y=0;y<64;y++) for(int x=0;x<64;x++)
         {
             float u=(x-31.5f)/31.5f,v=(y-31.5f)/31.5f,r=u*u+v*v;
-            float noise=.8f+.2f*MathF.Sin(x*.42f+y*.27f)*MathF.Sin(y*.33f-x*.21f);
-            float alpha=Math.Clamp((1-r)*noise,0,1); alpha*=alpha;
-            pixels[y*64+x]=new Color(.68f,.70f,.69f,alpha);
+            float alpha=PuffLayout.TextureAlpha(x,y,r);
+            float light=.49f+.13f*v+.08f*MathF.Sin(x*.27f+y*.19f)+.04f*MathF.Cos(x*.73f-y*.42f);
+            pixels[y*64+x]=new Color(light,light+.014f,light+.027f,alpha);
         }
         texture.SetPixels(pixels); texture.Apply(false,true);
     }
@@ -85,7 +101,7 @@ internal static class CloudPool
             // Covers the entire 25s layout, including drifting centres and corner size.
             s.Mesh.bounds=new Bounds(new Vector3(0,1,0),new Vector3(24,24,24));
             s.Root.AddComponent<MeshFilter>().sharedMesh=s.Mesh;
-            var renderer=s.Root.AddComponent<MeshRenderer>(); renderer.sharedMaterial=s.Material;
+            var renderer=s.Renderer=s.Root.AddComponent<MeshRenderer>(); renderer.sharedMaterial=s.Material;
             renderer.shadowCastingMode=ShadowCastingMode.Off; renderer.receiveShadows=false;
             s.Grenade=GameObject.CreatePrimitive(PrimitiveType.Sphere); s.Grenade.name="Smoke grenade";
             s.Grenade.transform.SetParent(s.Root.transform,false); s.Grenade.transform.localScale=Vector3.one*.075f;
@@ -96,6 +112,15 @@ internal static class CloudPool
                 grenadeMaterial.SetColor("_UnlitColor",new Color(.17f,.20f,.14f,1)); HDMaterial.ValidateMaterial(grenadeMaterial);
             }
             s.Grenade.GetComponent<Renderer>().sharedMaterial=grenadeMaterial;
+            // A Unity cylinder extends from -1 to +1 along its local Y axis.
+            // Parent it to the shell so the rim scales with the selected bore.
+            var vent=GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            vent.name="Smoke outlet";
+            vent.transform.SetParent(s.Grenade.transform,false);
+            UnityEngine.Object.Destroy(vent.GetComponent<Collider>());
+            vent.transform.localPosition=Vector3.up*(SmokeRules.VentTop-.045f);
+            vent.transform.localScale=new Vector3(.20f,.045f,.20f);
+            vent.GetComponent<Renderer>().sharedMaterial=grenadeMaterial;
             s.Grenade.SetActive(false); s.BurstVoice=LaunchAudio.Create(4,75); return s;
         }
         catch { if(s.Root!=null) UnityEngine.Object.Destroy(s.Root); if(s.Material!=null) UnityEngine.Object.Destroy(s.Material); if(s.Mesh!=null) UnityEngine.Object.Destroy(s.Mesh); throw; }
@@ -108,11 +133,15 @@ internal static class CloudPool
         // Persistent native buffer: no managed/native arrays allocated during a frame.
         s.Mesh.vertices=s.Vertices;
     }
-    internal static void Launch(Vector3 origin,Vector3 velocity)
+    // Keep the original entry point for Tactical AI's reflection bridge.
+    internal static void Launch(Vector3 origin,Vector3 velocity) => LaunchSized(origin,velocity,.075f);
+    internal static void LaunchSized(Vector3 origin,Vector3 velocity,float diameter)
     {
         foreach(var s in Slots)
         {
             if(s==null || s.Active) continue;
+            s.Grenade.transform.localScale=Vector3.one*diameter;
+            s.Radius=diameter*.5f;
             s.Cue.Reset(); s.Active=true; s.Smoking=false; s.Age=0; s.Origin=origin; s.Velocity=velocity;
             s.Material.SetColor(colorProperty,new Color(1,1,1,0));
             s.Root.transform.position=origin; s.Root.SetActive(true); s.Grenade.SetActive(true); s.Grenade.transform.position=origin;
@@ -123,9 +152,6 @@ internal static class CloudPool
     internal static void Tick(float dt)
     {
         if(dt<=0 || !Ready) return;
-        // One player-camera lookup per frame; no Camera.main or scene enumeration.
-        Vector3 right=camera!=null ? camera.transform.right : Vector3.right;
-        Vector3 up=camera!=null ? camera.transform.up : Vector3.up;
         foreach(var s in Slots)
         {
             if(s==null || !s.Active) continue;
@@ -134,28 +160,105 @@ internal static class CloudPool
             {
                 var position=s.Origin+s.Velocity*s.Age+Vector3.down*(.5f*9.81f*s.Age*s.Age);
                 var previous=s.Grenade.transform.position; var step=position-previous;
-                if(step.sqrMagnitude>.000001f && Physics.Raycast(previous,step.normalized,out RaycastHit hit,step.magnitude,~0,QueryTriggerInteraction.Ignore)) BeginSmoke(s,hit.point);
-                else if(s.Age>=SmokeRules.MaxFlight) BeginSmoke(s,position);
+                if(step.sqrMagnitude>.000001f && Physics.Raycast(previous,step.normalized,out RaycastHit hit,step.magnitude,~0,QueryTriggerInteraction.Ignore))
+                    BeginSmoke(s,hit.point,hit.normal);
+                // Continue following a falling grenade over a drop. Never
+                // anchor a screen in empty space if it leaves the map.
+                else if(s.Age>=SmokeRules.MaxFlight) Retire(s);
                 else s.Grenade.transform.position=position;
             }
-            else
-            {
-                if(s.Age>=SmokeRules.CloudSeconds) { Retire(s); continue; }
-                s.Material.SetColor(colorProperty,new Color(1,1,1,SmokeRules.Opacity(s.Age)));
-                UpdateMesh(s,right,up);
-            }
+            else if(s.Age>=SmokeRules.CloudSeconds) Retire(s);
         }
     }
-    private static void BeginSmoke(Slot s,Vector3 position)
+    // Managed optional API. Position and elapsed simulation time belong to this
+    // mod, so pausing or losing the HUD cannot restart a plume or spend ammo.
+    internal static void Render(bool photo,Camera? photoCamera)
+    {
+        if(!HasSmoke) { HideScreens(); return; }
+        var view=photo ? photoCamera : camera;
+        if(view==null || !view.isActiveAndEnabled) view=Camera.main;
+        if(view==null || !view.isActiveAndEnabled)
+        {
+            if(lastView!=null && lastView.isActiveAndEnabled) view=lastView;
+            else foreach(var c in Camera.allCameras)
+                if(c!=null && c.isActiveAndEnabled && c.targetTexture==null) { view=c; break; }
+        }
+        if(view==null) return;
+        lastView=view;
+        bool lit=false;
+        try
+        {
+            if(!lookupDone)
+            {
+                lookupDone=true;
+                foreach(var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    var api=asm.GetType("SprocketVisualEffects.Plugin",false);
+                    var draw=api?.GetMethod("DrawSmokeScreens",new[]{typeof(Vector4[]),typeof(Camera)});
+                    if(draw==null) continue;
+                    drawScreens=draw.CreateDelegate<Func<Vector4[],Camera?,bool>>();
+                    break;
+                }
+            }
+            if(drawScreens!=null)
+            {
+                for(int i=0;i<Slots.Length;i++)
+                {
+                    var s=Slots[i];
+                    screens[i]=s is {Active:true,Smoking:true}
+                        ? new Vector4(s.Origin.x,s.Origin.y,s.Origin.z,s.Age) : new Vector4(0,0,0,-1);
+                }
+                lit=drawScreens(screens,view);
+            }
+        }
+        catch(Exception ex)
+        {
+            // The first upload can fail after activating the optional renderer.
+            if(drawScreens!=null) { litActive=true; HideScreens(); }
+            drawScreens=null;
+            Runtime.Warn("Lit smoke unavailable",ex);
+        }
+        if(!reported || lit!=litActive)
+        {
+            reported=true;
+            Plugin.Instance.Log.LogInfo(lit ? "[Smoke] Lit six-way smoke screens active." : "[Smoke] Using local smoke textures.");
+        }
+        if(!lit) HideScreens();
+        litActive=lit;
+        var right=view.transform.right; var up=view.transform.up;
+        foreach(var s in Slots)
+        {
+            if(s is not {Active:true,Smoking:true}) continue;
+            if(s.Renderer.enabled==lit) s.Renderer.enabled=!lit;
+            if(lit) continue;
+            float opacity=Math.Clamp(s.Age/.04f,0,1)*Math.Clamp((SmokeRules.CloudSeconds-s.Age)/5,0,1);
+            s.Material.SetColor(colorProperty,new Color(1,1,1,opacity));
+            UpdateMesh(s,right,up);
+        }
+    }
+    private static void HideScreens()
+    {
+        if(!litActive) return;
+        litActive=false;
+        try { drawScreens?.Invoke(Array.Empty<Vector4>(),null); }
+        catch(Exception ex) { Runtime.Warn("Clearing lit smoke",ex); }
+    }
+    private static void BeginSmoke(Slot s,Vector3 contact,Vector3 normal)
     {
         if(s.Smoking) return;
-        s.Smoking=true; s.Age=0; s.Grenade.SetActive(false); s.Root.transform.position=position+Vector3.up*2.2f;
-        if(s.Cue.TryDeploy()) LaunchAudio.PlayBurst(s.BurstVoice,position);
+        s.Smoking=true; s.Age=0;
+        var grenade=contact+normal*s.Radius;
+        var outlet=grenade+Vector3.up*(2*s.Radius*SmokeRules.VentTop);
+        // The optional bridge carries the centre, 2.2 m above this outlet.
+        // Move the root first: the grenade is a child of the fallback mesh.
+        s.Origin=outlet+Vector3.up*SmokeRules.CenterHeight;
+        s.Root.transform.position=s.Origin;
+        s.Grenade.transform.position=grenade;
+        if(s.Cue.TryDeploy()) LaunchAudio.PlayBurst(s.BurstVoice,contact);
         s.Material.SetColor(colorProperty,new Color(1,1,1,0));
-        UpdateMesh(s,camera!=null ? camera.transform.right : Vector3.right,camera!=null ? camera.transform.up : Vector3.up);
     }
     private static void Retire(Slot s) { s.Active=false; s.Root.SetActive(false); }
-    internal static void Clear() { foreach(var s in Slots) if(s!=null && s.Active) Retire(s); }
+    internal static void Clear() { HideScreens(); lastView=null; foreach(var s in Slots) if(s!=null && s.Active) Retire(s); }
     internal static void Shutdown()
     {
         stopped=true; Clear(); camera=null;

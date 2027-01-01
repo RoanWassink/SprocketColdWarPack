@@ -512,8 +512,9 @@ public readonly struct SimHitMark
     public readonly int Frame,CalibreMm,Vuid;
     public readonly long Root;
     public readonly V3 Pos,Dir;
-    public SimHitMark(int frame,V3 pos,V3 dir,int calibreMm,long root,int vuid)
-    {Frame=frame;Pos=pos;Dir=dir;CalibreMm=calibreMm;Root=root;Vuid=vuid;}
+    public readonly bool Embedded;
+    public SimHitMark(int frame,V3 pos,V3 dir,int calibreMm,long root,int vuid,bool embedded=false)
+    {Frame=frame;Pos=pos;Dir=dir;CalibreMm=calibreMm;Root=root;Vuid=vuid;Embedded=embedded;}
 }
 
 /// <summary>0.7.0: Snaps upstream HE detonation effects back onto the recent shot impact point along the incoming penetrator ray.</summary>

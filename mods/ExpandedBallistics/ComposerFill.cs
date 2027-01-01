@@ -948,7 +948,7 @@ internal sealed class LayeredRecipe
 /// </summary>
 internal static class LayerHit
 {
-    private struct Side{internal double Native,Normal,Joules,Jet,Dose,Retention,Last;}
+    private struct Side{internal double Native,Normal,Joules,ErosionJ,Jet,Dose,Retention,Last;}
     /// <summary>
     /// 0.22.69: how a plate in layers is paid. Uniform (default): every millimetre of solid material of the plate on the shot line counts with the same factor, the
     /// table factor of the recipe at the angle of the piece times the recipe depth (air included) over the solid depth, so a plate at its recipe depth pays exactly what the
@@ -963,10 +963,10 @@ internal static class LayerHit
         return solid>0&&double.IsFinite(solid)?recipe.Layout.DepthMm/solid:1;
     }
     /// <summary>0.22.69: the factor of every piece, from its own angle only.</summary>
-    internal static void UniformFactors(LayeredRecipe recipe,ProtectionFactorTable table,ProtectionThreat threat,IReadOnlyList<LayerChord> chords,Span<double> factors)
+    internal static void UniformFactors(LayeredRecipe recipe,ProtectionFactorTable table,ProtectionThreat threat,IReadOnlyList<LayerChord> chords,Span<double> factors,RodImpact impact=default)
     {
         double scale=SolidScale(recipe);
-        for(int i=0;i<chords.Count;i++)factors[i]=table.Factor(threat,chords[i].Angle)*scale;
+        for(int i=0;i<chords.Count;i++)factors[i]=table.ImpactFactor(threat,chords[i].Angle,impact)*scale;
     }
     internal static MaterialThreatTags Tags(ProtectionThreat threat)=>threat switch
     {
@@ -976,7 +976,7 @@ internal static class LayerHit
         _=>new MaterialThreatTags("ap","kineticFullBore")
     };
     /// <summary>Factors for the sorted pieces of one plate along one shot line; returns how many pieces kept the recipe table (no face or rank).</summary>
-    internal static int Factors(LayeredRecipe recipe,ProtectionFactorTable table,ProtectionThreat threat,IReadOnlyList<LayerChord> chords,Span<double> factors,Span<double> thicknessMm)
+    internal static int Factors(LayeredRecipe recipe,ProtectionFactorTable table,ProtectionThreat threat,IReadOnlyList<LayerChord> chords,Span<double> factors,Span<double> thicknessMm,RodImpact impact=default)
     {
         var tags=Tags(threat);bool rod=tags.UsesRod,classic=tags.UsesClassic;
         var with=new Side{Retention=1};var against=new Side{Retention=1};
@@ -988,18 +988,18 @@ internal static class LayerHit
             thicknessMm[i]=double.IsFinite(c.Angle)?path*Math.Cos(c.Angle*Math.PI/180):double.NaN;
             // 0.22.61: a side wall is rolled steel with its own path and angle (factor 1 per mm of path); it is not a layer of the recipe.
             if(c.Rank==SideWallRank&&path>0&&double.IsFinite(c.Angle)){factors[i]=1;continue;}
-            if(c.Rank<0||c.Rank>=recipe.Layout.Groups.Length||!(path>0)||!double.IsFinite(c.Angle)||!(thicknessMm[i]>0)){factors[i]=table.Factor(threat,c.Angle);fallback++;continue;}
+            if(c.Rank<0||c.Rank>=recipe.Layout.Groups.Length||!(path>0)||!double.IsFinite(c.Angle)||!(thicknessMm[i]>0)){factors[i]=table.ImpactFactor(threat,c.Angle,impact);fallback++;continue;}
             int before=i-1,after=i+1;while(before>=0&&chords[before].Rank==SideWallRank)before--;while(after<chords.Count&&chords[after].Rank==SideWallRank)after++;
             double frontGap=before>=0?Math.Max(-1,(c.StartM-chords[before].EndM)*1000):0,rearGap=after<chords.Count?Math.Max(-1,(chords[after].StartM-c.EndM)*1000):0;
-            double a=Increment(recipe,c.Rank,c.Back,path,c.Angle,frontGap,rearGap,threat,tags,rod,classic,ref with,countWith,1);
+            double a=Increment(recipe,c.Rank,c.Back,path,c.Angle,frontGap,rearGap,threat,tags,rod,classic,ref with,countWith,1,impact);
             double steel=a;
-            if(recipe.Tilted){double b=Increment(recipe,c.Rank,c.Back,path,c.Angle,frontGap,rearGap,threat,tags,rod,classic,ref against,countAgainst,-1);steel=(a+b)*.5;}
+            if(recipe.Tilted){double b=Increment(recipe,c.Rank,c.Back,path,c.Angle,frontGap,rearGap,threat,tags,rod,classic,ref against,countAgainst,-1,impact);steel=(a+b)*.5;}
             var factor=steel/path;
-            factors[i]=double.IsFinite(factor)&&factor>=0?GroupedProtection.Scale(factor,table.Composer):table.Factor(threat,c.Angle);
+            factors[i]=double.IsFinite(factor)&&factor>=0?GroupedProtection.Scale(factor,table.Composer):table.ImpactFactor(threat,c.Angle,impact);
         }
         return fallback;
     }
-    private static double Increment(LayeredRecipe r,int g,bool reverse,double pathMm,double angle,double frontGap,double rearGap,ProtectionThreat threat,MaterialThreatTags tags,bool rod,bool classic,ref Side s,Span<int> counts,int sign)
+    private static double Increment(LayeredRecipe r,int g,bool reverse,double pathMm,double angle,double frontGap,double rearGap,ProtectionThreat threat,MaterialThreatTags tags,bool rod,bool classic,ref Side s,Span<int> counts,int sign,RodImpact impact)
     {
         var model=r.Model;var group=r.Layout.Groups[g];var radians=angle*Math.PI/180;double cos=Math.Cos(radians);double normal=pathMm*cos;double scale=normal/group.DepthMm;
         s.Native+=pathMm*r.GroupRha[g];s.Normal+=normal*r.GroupRha[g];
@@ -1026,12 +1026,13 @@ internal static class LayerHit
                     continue;
                 }
                 var w=MaterialWorkMath.Calculate(recipe,work,rod,t,effective,coupling,true,ProtectionFactorTable.RodDiameterM);
-                s.Joules+=w.Joules*factor;s.Jet+=w.JetMm*factor;
+                s.Joules+=w.Joules*factor;s.ErosionJ+=w.Joules*factor*w.ErosionShare;s.Jet+=w.JetMm*factor;
             }
         }
         double total=threat switch
         {
             ProtectionThreat.Jet=>s.Native+Math.Min(s.Jet,.75*work.JetBudgetMm),
+            ProtectionThreat.LongRod when impact.Valid=>impact.Resistance(s.Native,s.Joules,s.ErosionJ),
             ProtectionThreat.LongRod=>ProtectionFactorTable.Kinetic(s.Native,ProtectionFactorTable.RodReferenceMm,Math.Min(s.Joules,.75*energy)/energy,true),
             ProtectionThreat.FullBoreKE=>ProtectionFactorTable.Kinetic(s.Native,ProtectionFactorTable.FullBoreReferenceMm,Math.Min(energy*(1-Math.Pow(s.Retention,2/1.43)),.75*energy)/energy,false),
             _=>s.Normal/r.HeshRetention
@@ -3063,7 +3064,7 @@ internal static partial class LayerFaces
     internal static (string Json,bool[] Front,string Fingerprint)? LoadFront(string? name)=>ReadFront(name,out _);
     internal static (string Json,bool[] Front,string Fingerprint)? ReadFront(string? name,out bool unreadable)
     {
-        unreadable=false;if(name==null)return null;int marker=name.IndexOf(CompositePlate.FrontMarker,StringComparison.Ordinal);if(marker<0)return null;
+        unreadable=false;if(name==null||CompositePlate.IsSolidBlock(name))return null;int marker=name.IndexOf(CompositePlate.FrontMarker,StringComparison.Ordinal);if(marker<0)return null;
         try
         {
             if(name.Length>MaximumSavedNameCharacters||!name.EndsWith("]",StringComparison.Ordinal))throw new FormatException();
