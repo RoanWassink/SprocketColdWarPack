@@ -25,6 +25,10 @@ The mods work on their own, but they are made to be installed together as one pa
 
 Design an APFSDS dart, compare it with another round and try both against your own tank at up to 3,000 m. You can also build a layered turret, set your starting zoom and customise smoke salvos. [See the changes for each mod](CHANGELOG.md).
 
+![Three sabot petals peeling away from a fourth-generation APFSDS dart in the flight camera](docs/img/apfsds-sabot.png)
+
+*Just past the muzzle, the three pieces of the sabot peel away. The dart carries on towards the target.*
+
 ## What is in the pack
 
 ### Destructible armour: Plate Destruction
@@ -51,17 +55,24 @@ The biggest mod in the pack. It changes how shells and armour work, so the way y
 - **Guided missiles.** Place a launcher, a guidance sight and a missile box on your tank. You steer the missile to the target yourself, or let it follow the aim point. Some missiles can also be fired from a gun.
 - **See what happened.** After a hit, a report shows a cross-section of your armour with the path of the shell: where it went through, where it stopped, and why.
 
+#### In the flight camera
+
+| APFSDS | APDS |
+| --- | --- |
+| ![A long APFSDS dart with fins at the tail](docs/img/apfsds-flight.png) | ![Four sabot pieces separating from the short APDS core](docs/img/apds-sabot.png) |
+| The fins keep the long dart steady in flight. | Four pieces of the sabot fall away from the shorter core. |
+
+#### After impact
+
 ![A cross-section from the combat report: the shell path through a composite armour block](docs/img/forensic-section-composite.png)
+
+![Forensic Investigation for HE blast damage: breach capacity vs armour thickness and affected crew/modules](docs/img/forensic-he-blast-damage.jpg)
+
+#### Building composite armour
 
 In the designer you can switch on an overlay that shows the armour layers inside a plate.
 
 ![The armour overlay shows the layers inside a plate](docs/img/armour-overlay-hull-plate.png)
-
-<!-- SCREENSHOT: ballistics-shell-editor.png (the shell editor in the cannon inspector) -->
-<!-- SCREENSHOT: ballistics-atgm.png (a tank with the missile launcher, guidance sight and missile box) -->
-![The combat report after a hit](docs/img/combat-report.webp)
-
-![Forensic Investigation for HE blast damage: breach capacity vs armour thickness and affected crew/modules](docs/img/forensic-he-blast-damage.jpg)
 
 The cassette composer builds armour packages layer by layer and shows how well they protect against each kind of shell.
 

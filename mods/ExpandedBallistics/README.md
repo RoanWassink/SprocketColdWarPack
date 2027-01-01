@@ -83,6 +83,14 @@ A tandem warhead can set off blocks with its first charge before the main charge
 
 Computer-controlled gunners lead their target. The details of motor, guidance and top attack are in [ATGM.md](ATGM.md). Two sight options exist for the missile sight view: the black circle can be hidden or can follow the launcher, and the on-screen display can be a digital style (TOW-2B) or an analog one (Swingfire), chosen automatically from the date of the vehicle or set by hand.
 
+### In the flight camera
+
+![Three pieces of the sabot separating from an APFSDS dart after it leaves the barrel](../../docs/img/apfsds-sabot.png)
+
+| APFSDS in flight | APDS shedding its sabot |
+| --- | --- |
+| ![A fin-stabilised dart in flight](../../docs/img/apfsds-flight.png) | ![The shorter APDS core with four sabot pieces falling away](../../docs/img/apds-sabot.png) |
+
 ### Combat report
 
 1. Play a battle and take some hits.
@@ -91,8 +99,6 @@ Computer-controlled gunners lead their target. The details of motor, guidance an
 4. After Play, the last session is also saved as a web page and a data file in the combat-report folder of your config.
 
 ![A cross-section from the combat report](../../docs/img/forensic-section-composite.png)
-
-![The combat report after a hit: the layers the shell went through and where it stopped](../../docs/img/combat-report.webp)
 
 ![Forensic Investigation for HE blast damage: breach capacity vs armour thickness and affected crew/modules](../../docs/img/forensic-he-blast-damage.jpg)
 
