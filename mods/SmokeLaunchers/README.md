@@ -4,6 +4,14 @@ Smoke Launchers adds a configurable bank of smoke grenade tubes to a hull or tur
 
 Version 0.3.0. It needs [Keybinds](../Keybinds) for its key.
 
+![An eight-tube launcher bank firing from the turret of a Challenger 1 Mk3](../../docs/img/v160/smoke-launch.jpg)
+
+| Just after landing | A few seconds later |
+| --- | --- |
+| ![Individual plumes of smoke](../../docs/img/v160/smoke-landing.jpg) | ![A continuous smoke screen](../../docs/img/v160/smoke-screen.jpg) |
+
+[View the smoke screen from the other side](../../docs/v1.6.0.md#lay-a-smoke-screen)
+
 ## What it adds
 
 - The "Smoke Launcher Bank" part, available from 1 January 1945. It has one to eight grenade tubes and can be mirrored. Loaded, it weighs 18 kg and costs 120 (60 for material, 60 for assembly).

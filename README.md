@@ -23,6 +23,8 @@ The mods work on their own, but they are made to be installed together as one pa
 
 ## New in v1.6.0
 
+[Explore the illustrated guide to v1.6.0](docs/v1.6.0.md) · [Smoke launchers](docs/v1.6.0.md#lay-a-smoke-screen) · [Dart editor](docs/v1.6.0.md#design-a-dart) · [Firing range](docs/v1.6.0.md#set-up-a-firing-range)
+
 Design an APFSDS dart, compare it with another round and try both against your own tank at up to 3,000 m. You can also build a layered turret, set your starting zoom and customise smoke salvos. [See the changes for each mod](CHANGELOG.md).
 
 ![Three sabot petals peeling away from a fourth-generation APFSDS dart in the flight camera](docs/img/apfsds-sabot.png)
@@ -112,7 +114,12 @@ The cassette composer builds armour packages layer by layer and shows how well t
 <!-- SCREENSHOT: oscillating-turret.png (a tank with the oscillating turret) -->
 <!-- SCREENSHOT: hydropneumatic.png (a tank raised and lowered, or the settings in the designer) -->
 ![Render of the V12 MTU-style engine and Renk-style gearbox powerpack with casing](docs/img/powerpack-v12-renk.png)
-<!-- SCREENSHOT: smoke-launchers.png (a tank with the smoke launcher bank) -->
+
+| Eight smoke tubes on a Challenger 1 Mk3 | Smoke spreading across its front |
+| --- | --- |
+| ![Two rows of launchers on a sloped turret cheek](docs/img/v160/smoke-bank.jpg) | ![Grenades forming a low smoke screen](docs/img/v160/smoke-screen.jpg) |
+
+[See the salvo from both sides of the screen](docs/v1.6.0.md#lay-a-smoke-screen)
 
 ### Camo nets, mudflaps & hinged skirts: Floppy Parts
 
@@ -138,7 +145,7 @@ Turn any plate structure into **camo nets, canvas tarps, rubber mudflaps, or hin
 
 ![Working lamps lit on a tank](docs/img/functional-lamps.webp)
 
-<!-- SCREENSHOT: visual-effects.png (muzzle blast and smoke in game) -->
+![Flash and smoke at the muzzle in Sandbox Flat](docs/img/v160/gun-flash.jpg)
 
 ### Orders and Tactical AI
 
