@@ -190,6 +190,17 @@ jobs:
           if version == "1.6.0":
               replace(r"Tactical AI \(0\.1\.[56]\)", "Tactical AI (0.1.6)")
               replace(r"Smoke Launchers \(0\.(?:2\.5|3\.0)\)", "Smoke Launchers (0.3.0)")
+              # Keep the flight camera screenshots outside the versioned heading.
+              images = "https://raw.githubusercontent.com/RoanWassink/SprocketColdWarPack/18fea16b0419a52a1c916e673235bfecaa34cc85/docs/img"
+              section = "[size=4][b]In the flight camera[/b][/size]"
+              if section not in after:
+                  anchor = "[line]\n[size=4][b]What is in the pack[/b][/size]"
+                  replace(re.escape(anchor), (
+                      f"[line]\n{section}\n[img]{images}/apfsds-sabot.png[/img]\n"
+                      "[i]Three sabot petals peel away just beyond the muzzle.[/i]\n\n"
+                      f"[img]{images}/apfsds-flight.png[/img]\n"
+                      f"[i]The APFSDS dart continues downrange. [url={images}/apds-sabot.png]"
+                      "Compare it with an APDS round shedding its sabot.[/url][/i]\n\n" + anchor))
           # Keep the optional tank pack and all other installation instructions intact.
           title = "[size=4][b]" + heading + "[/b][/size]"
           replace(re.escape(title) + r"(?:\n\[b\]Game version\[/b\] Sprocket [0-9.]+)?",
